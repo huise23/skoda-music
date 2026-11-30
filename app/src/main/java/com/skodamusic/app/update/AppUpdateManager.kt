@@ -700,11 +700,10 @@ class AppUpdateManager(
     private fun isRemoteNewer(localVersion: LocalVersion, release: ReleaseInfo): Boolean {
         val remoteDigest = release.asset.sha256Digest
         val localDigest = resolveInstalledApkSha256()
-        if (remoteDigest.isNotBlank() && localDigest.isNotBlank()) {
-            if (remoteDigest.equals(localDigest, ignoreCase = true)) {
-                return false
-            }
-            return true
+        if (remoteDigest.isNotBlank() && localDigest.isNotBlank() &&
+            remoteDigest.equals(localDigest, ignoreCase = true)
+        ) {
+            return false
         }
 
         if (release.versionCode > 0L && localVersion.versionCode > 0L) {
@@ -721,6 +720,10 @@ class AppUpdateManager(
                 return remoteSemver.second > localSemver.second
             }
             return remoteSemver.third > localSemver.third
+        }
+
+        if (remoteDigest.isNotBlank() && localDigest.isNotBlank()) {
+            return !remoteDigest.equals(localDigest, ignoreCase = true)
         }
 
         val tagHasComparableVersion = RUN_NUMBER_REGEX.containsMatchIn(release.tagName) ||

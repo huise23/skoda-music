@@ -17,12 +17,31 @@ android {
         ?.trim()
         .orEmpty()
 
+    val latestTag = runCatching {
+        val process = ProcessBuilder("git", "describe", "--tags", "--abbrev=0")
+            .directory(rootProject.projectDir)
+            .redirectErrorStream(true)
+            .start()
+        val output = process.inputStream.bufferedReader().readText().trim()
+        if (process.waitFor() == 0) output else ""
+    }.getOrDefault("")
+    val tagMatch = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)$").find(latestTag)
+    val fallbackVersionCode = tagMatch?.let {
+        val major = it.groupValues[1].toIntOrNull() ?: return@let null
+        val minor = it.groupValues[2].toIntOrNull() ?: return@let null
+        val patch = it.groupValues[3].toIntOrNull() ?: return@let null
+        major * 1_000_000 + minor * 1_000 + patch
+    } ?: 1
+    val fallbackVersionName = tagMatch?.let {
+        "${it.groupValues[1]}.${it.groupValues[2]}.${it.groupValues[3]}"
+    } ?: "0.1.0"
+
     defaultConfig {
         applicationId = "com.skodamusic.app"
         minSdk = 17
         targetSdk = 34
-        versionCode = ciVersionCode ?: 1
-        versionName = if (ciVersionName.isNotEmpty()) ciVersionName else "0.1.0"
+        versionCode = ciVersionCode ?: fallbackVersionCode
+        versionName = if (ciVersionName.isNotEmpty()) ciVersionName else fallbackVersionName
         buildConfigField(
             "String",
             "GIT_SHORT_SHA",

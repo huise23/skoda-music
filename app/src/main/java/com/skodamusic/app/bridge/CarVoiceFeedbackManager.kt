@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -54,6 +55,9 @@ object CarVoiceFeedbackManager {
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
     private var currentToast: Toast? = null
     private var toneGenerator: ToneGenerator? = null
+    @Volatile
+    private var lastTriggerElapsedMs: Long = 0L
+    private const val VOICE_DEBOUNCE_MS = 650L
 
     init {
         try {
@@ -180,6 +184,12 @@ object CarVoiceFeedbackManager {
      * Main entry point when a voice button / hardware intent is intercepted.
      */
     fun onVoiceTriggered(context: Context, sourceAction: String) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (sourceAction != "UI_MANUAL_TEST" && nowElapsed - lastTriggerElapsedMs < VOICE_DEBOUNCE_MS) {
+            Log.d(TAG, "Debounced duplicate voice trigger: source=$sourceAction")
+            return
+        }
+        lastTriggerElapsedMs = nowElapsed
         val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
         Log.i(TAG, "onVoiceTriggered: source=$sourceAction at $timeStr")
 

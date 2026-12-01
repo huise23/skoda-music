@@ -773,6 +773,10 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
 
     private fun triggerBootAutoResume() {
         appendRuntimeLog("triggerBootAutoResume: checking state...")
+        if (playbackStateStore.isUserPaused()) {
+            appendRuntimeLog("triggerBootAutoResume: userPaused=true, skip auto-resume")
+            return
+        }
         if (uiState.isPlaying) {
             appendRuntimeLog("triggerBootAutoResume: already playing, skip")
             return
@@ -1244,6 +1248,7 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
             return true
         }
         if (shouldPlay) {
+            playbackStateStore.setUserPaused(false)
             appendRuntimeLog("$source kugou play/pause -> play")
             val existing = playbackEngine
             if (existing != null && existing.play()) {
@@ -1273,6 +1278,7 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
             }
         } else {
             pendingAutoResumeTrack = null
+            playbackStateStore.setUserPaused(true)
             appendRuntimeLog("$source kugou play/pause -> pause")
             pauseRequestedRequestId = playbackRequestId
             playbackEngine?.pause()
@@ -2247,6 +2253,7 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
     }
 
     private fun playKugouTrack(track: SourceTrack) {
+        playbackStateStore.setUserPaused(false)
         val session = kugouSessionKey.trim()
         val ref = track.playbackRef
         if (session.isEmpty() || !hasKugouSession()) {
@@ -3736,6 +3743,7 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
 
     private fun startOrResumePlayback(source: String) {
         cancelNetworkRecoveryRetry()
+        playbackStateStore.setUserPaused(false)
         val existing = playbackEngine
         if (existing != null) {
             if (existing.play()) {
@@ -3766,6 +3774,7 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
 
     private fun pausePlayback(source: String) {
         cancelNetworkRecoveryRetry()
+        playbackStateStore.setUserPaused(true)
         pauseRequestedRequestId = playbackRequestId
         stopDownloadController()
         playbackEngine?.pause()
@@ -3790,6 +3799,7 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
 
     private fun playTrackAtCurrentIndex(source: String = "system") {
         cancelNetworkRecoveryRetry()
+        playbackStateStore.setUserPaused(false)
         if (loadedTracks.isEmpty()) {
             return
         }

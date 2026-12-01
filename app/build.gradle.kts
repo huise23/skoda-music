@@ -16,6 +16,9 @@ android {
     val ciGitShortSha = (project.findProperty("ciGitShortSha") as String?)
         ?.trim()
         .orEmpty()
+    val ciKugouMobile = (project.findProperty("ciKugouMobile") as String?)
+        ?.trim()
+        .orEmpty()
 
     val latestTag = runCatching {
         val process = ProcessBuilder("git", "describe", "--tags", "--abbrev=0")
@@ -46,6 +49,11 @@ android {
             "String",
             "GIT_SHORT_SHA",
             "\"${if (ciGitShortSha.isNotEmpty()) ciGitShortSha else "local"}\""
+        )
+        buildConfigField(
+            "String",
+            "KUGOU_AUTO_LOGIN_MOBILE",
+            "\"${ciKugouMobile.replace("\"", "\\\"")}\""
         )
         multiDexEnabled = true
 

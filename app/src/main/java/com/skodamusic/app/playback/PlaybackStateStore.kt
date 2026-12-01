@@ -59,6 +59,14 @@ class PlaybackStateStore(context: Context) {
         return prefs.getBoolean(KEY_OVERLAY_DISMISSED_BY_USER, false)
     }
 
+    fun setUserPaused(paused: Boolean) {
+        prefs.edit().putBoolean(KEY_USER_PAUSED, paused).apply()
+    }
+
+    fun isUserPaused(): Boolean {
+        return prefs.getBoolean(KEY_USER_PAUSED, false)
+    }
+
     fun saveCommandTrace(action: String, source: String, handled: Boolean, detail: String) {
         prefs.edit()
             .putString(KEY_LAST_CMD_ACTION, action)
@@ -91,6 +99,7 @@ class PlaybackStateStore(context: Context) {
         const val KEY_ARTIST = "artist"
         const val KEY_UPDATED_AT_MS = "updated_at_ms"
         const val KEY_OVERLAY_DISMISSED_BY_USER = "overlay_dismissed_by_user"
+        const val KEY_USER_PAUSED = "user_paused"
         const val KEY_LAST_CMD_ACTION = "last_cmd_action"
         const val KEY_LAST_CMD_SOURCE = "last_cmd_source"
         const val KEY_LAST_CMD_HANDLED = "last_cmd_handled"

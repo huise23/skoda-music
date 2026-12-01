@@ -48,7 +48,8 @@ class CarVoiceButtonReceiver : BroadcastReceiver() {
             ACTION_YECON_KEY_DOWN -> {
                 val keyCode = intent.getIntExtra("keyCode", intent.getIntExtra("key", -1))
                 // 231=KEYCODE_VOICE_ASSIST, 84=KEYCODE_SEARCH, 219=KEYCODE_ASSIST, 5=KEYCODE_CALL
-                if (keyCode in listOf(231, 84, 219, 5, 110, 114, 115)) {
+                // Note: 114/115 map to MEDIA_NEXT/MEDIA_PREVIOUS in yecon_keymap.csv, do not intercept as voice.
+                if (keyCode in listOf(231, 84, 219, 5, 110)) {
                     Log.i(TAG, "Intercepted voice keycode: $keyCode via KEY_DOWN")
                     CarVoiceFeedbackManager.onVoiceTriggered(context, "KEY_DOWN($keyCode)")
                     if (isOrderedBroadcast) abortBroadcast()

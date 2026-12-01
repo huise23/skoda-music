@@ -1,19 +1,28 @@
 package com.skodamusic.app.ui
 
 import android.app.Dialog
+import android.content.Context
 import android.graphics.Bitmap
 import android.os.Handler
+import android.text.InputFilter
+import android.text.InputType
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import com.skodamusic.app.BuildConfig
 import com.skodamusic.app.R
 import com.skodamusic.app.core.concurrent.AppBackgroundExecutor
 import com.skodamusic.app.kugou.KugouDirectAuthClient
+import com.skodamusic.app.kugou.KugouDirectMobileLoginResult
 import com.skodamusic.app.kugou.KugouDirectQrStatus
 import com.skodamusic.app.kugou.KugouDirectSessionClient
 import com.skodamusic.app.kugou.KugouDirectSessionSnapshot
@@ -71,6 +80,14 @@ class KugouAuthConfigBinder(
     private var dialogQrStatusValue: TextView? = null
     private var dialogQrImage: ImageView? = null
     private var dialogRefreshQrButton: Button? = null
+    private var smsDialog: Dialog? = null
+    private var smsDialogStatusText: TextView? = null
+    private var smsDialogCodeInput: EditText? = null
+    private var smsDialogRetryButton: Button? = null
+    private var smsDialogLoginButton: Button? = null
+    private var lastAutoSmsSentAtMs: Long = 0L
+    private var smsSendInFlight: Boolean = false
+    private var smsLoginInFlight: Boolean = false
 
     fun bindViews() {
         statusValue = activity.findViewById(R.id.kugou_status_value)
@@ -90,6 +107,11 @@ class KugouAuthConfigBinder(
         sendSmsButton.setOnClickListener { requestSmsCode() }
         smsLoginButton.setOnClickListener { requestSmsLogin() }
         logoutButton.setOnClickListener { requestLogout() }
+
+        val configuredMobile = BuildConfig.KUGOU_AUTO_LOGIN_MOBILE.trim()
+        if (configuredMobile.isNotBlank() && mobileInput.text.isNullOrBlank()) {
+            mobileInput.setText(configuredMobile)
+        }
     }
 
     fun restoreFromCache() {
@@ -169,6 +191,11 @@ class KugouAuthConfigBinder(
     }
 
     fun showLoginDialog(reason: String, captureDialogEvent: Boolean = true) {
+        val autoMobile = resolveAutoMobile()
+        if (autoMobile != null) {
+            showSmsLoginDialogAndAutoSend(autoMobile, reason, captureDialogEvent)
+            return
+        }
         ensureLoginDialogVisible(reason, captureDialogEvent)
         requestQrLogin()
     }
@@ -178,6 +205,7 @@ class KugouAuthConfigBinder(
         qrRequestGeneration += 1
         sessionValidationGeneration += 1
         dismissLoginDialog()
+        dismissSmsDialog()
     }
 
     fun clearSessionState(clearStored: Boolean) {
@@ -313,21 +341,329 @@ class KugouAuthConfigBinder(
     }
 
     private fun requestSmsCode() {
-        showSmsDirectPending()
-        showToast(R.string.toast_kugou_failed)
+        val mobile = resolveAutoMobile() ?: mobileInput.text.toString().trim()
+        if (mobile.length != 11 || !mobile.all { it.isDigit() }) {
+            setFeedbackText(activity.getString(R.string.feedback_kugou_sms_invalid))
+            return
+        }
+        sendSmsCodeAsync(mobile, openDialogOnSuccess = true, reason = "manual_sms")
     }
 
     private fun requestSmsLogin() {
-        showSmsDirectPending()
-        showToast(R.string.toast_kugou_failed)
+        val mobile = resolveAutoMobile() ?: mobileInput.text.toString().trim()
+        val code = codeInput.text.toString().trim()
+        if (mobile.length != 11 || !mobile.all { it.isDigit() } || code.isEmpty()) {
+            setFeedbackText(activity.getString(R.string.feedback_kugou_sms_invalid))
+            return
+        }
+        loginByMobileAsync(mobile, code)
     }
 
     private fun requestLogout() {
         stopQrPolling()
         dismissLoginDialog()
+        dismissSmsDialog()
         clearSessionState(clearStored = true)
         setFeedbackText(activity.getString(R.string.feedback_kugou_logged_out))
         showToast(R.string.toast_kugou_logged_out)
+    }
+
+    private fun resolveAutoMobile(): String? {
+        val inputMobile = if (this::mobileInput.isInitialized) {
+            mobileInput.text.toString().trim()
+        } else {
+            ""
+        }
+        if (inputMobile.length == 11 && inputMobile.all { it.isDigit() }) {
+            return inputMobile
+        }
+        val secretMobile = BuildConfig.KUGOU_AUTO_LOGIN_MOBILE.trim()
+        return if (secretMobile.length == 11 && secretMobile.all { it.isDigit() }) {
+            secretMobile
+        } else {
+            null
+        }
+    }
+
+    private fun maskMobile(mobile: String): String {
+        return if (mobile.length == 11) {
+            "${mobile.substring(0, 3)}****${mobile.substring(7)}"
+        } else {
+            mobile
+        }
+    }
+
+    private fun showSmsLoginDialogAndAutoSend(mobile: String, reason: String, captureDialogEvent: Boolean) {
+        ensureSmsDialogVisible(mobile, reason, captureDialogEvent)
+        val now = System.currentTimeMillis()
+        if (now - lastAutoSmsSentAtMs >= SMS_AUTO_COOLDOWN_MS) {
+            sendSmsCodeAsync(mobile, openDialogOnSuccess = false, reason = reason)
+        } else {
+            smsDialogStatusText?.text = "验证码已发送至 ${maskMobile(mobile)}，请输入数字验证码"
+            focusSmsCodeInputWithKeyboard()
+        }
+    }
+
+    private fun sendSmsCodeAsync(mobile: String, openDialogOnSuccess: Boolean, reason: String) {
+        if (smsSendInFlight) {
+            return
+        }
+        if (!ensureWifiConnectedForNetworkRequest("kugou_send_sms", true)) {
+            smsDialogStatusText?.text = "网络未连接，请连接 Wi-Fi 后点击重发"
+            return
+        }
+        smsSendInFlight = true
+        smsDialogRetryButton?.isEnabled = false
+        smsDialogStatusText?.text = "正在向 ${maskMobile(mobile)} 发送验证码…"
+        backgroundExecutor.execute {
+            val res = runCatching { directAuthClient.sendSmsCode(mobile) }
+                .getOrElse { error ->
+                    com.skodamusic.app.kugou.KugouDirectSmsResult(
+                        isSuccess = false,
+                        message = error.message ?: error.javaClass.simpleName
+                    )
+                }
+            activity.runOnUiThread {
+                smsSendInFlight = false
+                smsDialogRetryButton?.isEnabled = true
+                if (activity.isFinishing || activity.isDestroyed) {
+                    return@runOnUiThread
+                }
+                if (res.isSuccess) {
+                    lastAutoSmsSentAtMs = System.currentTimeMillis()
+                    setFeedbackText(activity.getString(R.string.feedback_kugou_sms_sent))
+                    showToast(R.string.toast_kugou_sms_sent)
+                    appendRuntimeLog("kugou direct sms sent reason=$reason mobile=${maskMobile(mobile)}")
+                    if (openDialogOnSuccess) {
+                        ensureSmsDialogVisible(mobile, reason, captureDialogEvent = false)
+                    }
+                    smsDialogStatusText?.text = "验证码已发送至 ${maskMobile(mobile)}，请输入验证码"
+                    focusSmsCodeInputWithKeyboard()
+                } else {
+                    val msg = res.message.ifBlank { "发送失败" }
+                    setFeedbackText("动作反馈：验证码发送失败（$msg）")
+                    appendRuntimeLog("kugou direct sms send failed msg=$msg")
+                    if (openDialogOnSuccess) {
+                        ensureSmsDialogVisible(mobile, reason, captureDialogEvent = false)
+                    }
+                    smsDialogStatusText?.text = "发送失败：$msg（可点击重发或改用扫码）"
+                }
+            }
+        }
+    }
+
+    private fun loginByMobileAsync(mobile: String, code: String) {
+        if (smsLoginInFlight) {
+            return
+        }
+        if (!ensureWifiConnectedForNetworkRequest("kugou_sms_login", true)) {
+            smsDialogStatusText?.text = "网络未连接，请检查网络后重试"
+            return
+        }
+        smsLoginInFlight = true
+        smsDialogLoginButton?.isEnabled = false
+        smsDialogStatusText?.text = "正在登录酷狗…"
+        val deviceIds = directSessionStore.newPendingSession("0", "", "")
+        backgroundExecutor.execute {
+            val res = runCatching {
+                directAuthClient.loginByMobile(
+                    mobile = mobile,
+                    code = code,
+                    installGuid = deviceIds.installGuid,
+                    installMac = deviceIds.installMac,
+                    installDev = deviceIds.installDev
+                )
+            }.getOrElse { error ->
+                KugouDirectMobileLoginResult(
+                    isSuccess = false,
+                    message = error.message ?: error.javaClass.simpleName
+                )
+            }
+            activity.runOnUiThread {
+                smsLoginInFlight = false
+                smsDialogLoginButton?.isEnabled = true
+                if (activity.isFinishing || activity.isDestroyed) {
+                    return@runOnUiThread
+                }
+                if (res.isSuccess) {
+                    applyDirectMobileLogin(res, deviceIds)
+                } else {
+                    val msg = res.message.ifBlank { "登录失败" }
+                    smsDialogStatusText?.text = "登录失败：$msg（可修改验证码或点击重发）"
+                    setFeedbackText(activity.getString(R.string.feedback_kugou_login_failed))
+                    showToast(R.string.toast_kugou_failed)
+                    appendRuntimeLog("kugou direct sms login failed msg=$msg")
+                }
+            }
+        }
+    }
+
+    private fun applyDirectMobileLogin(
+        result: KugouDirectMobileLoginResult,
+        deviceIds: KugouDirectSessionSnapshot
+    ) {
+        stopQrPolling()
+        val activeSession = deviceIds.copy(
+            userId = result.userId,
+            token = result.token,
+            nickname = result.nickname,
+            t1 = result.t1,
+            vipType = result.vipType.ifBlank { "0" },
+            savedAtMs = System.currentTimeMillis(),
+            validationState = KugouDirectSessionState.VALID,
+            validationReason = "sms_login_ok",
+            validatedAtMs = System.currentTimeMillis()
+        )
+        directSessionStore.persist(activeSession)
+        sessionKey = activeSession.token
+        lastUserId = activeSession.userId
+        displayName = activeSession.nickname
+        directValidationState = activeSession.validationState
+        setQrText(activity.getString(R.string.kugou_qr_success))
+        refreshLoginUi()
+        dismissSmsDialog()
+        dismissLoginDialog()
+        setFeedbackText(activity.getString(R.string.feedback_kugou_login_success))
+        showToast(R.string.toast_kugou_success)
+        appendRuntimeLog("kugou direct sms login success userHash=${safeHash(lastUserId)}")
+        captureAuthEvent(eventName = "kugou_sms_login_success", stage = "sms_login")
+        validateDirectSession(activeSession)
+        onLoginSucceeded()
+    }
+
+    private fun ensureSmsDialogVisible(mobile: String, reason: String, captureDialogEvent: Boolean) {
+        val existing = smsDialog
+        if (existing != null && existing.isShowing) {
+            return
+        }
+        val dialog = Dialog(activity).apply {
+            setCancelable(true)
+            setCanceledOnTouchOutside(true)
+        }
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dpToPx(20), dpToPx(16), dpToPx(20), dpToPx(16))
+        }
+        val title = TextView(activity).apply {
+            text = "酷狗验证码登录 (${maskMobile(mobile)})"
+            textSize = 19f
+        }
+        val status = TextView(activity).apply {
+            text = "准备向 ${maskMobile(mobile)} 发送验证码…"
+            textSize = 15f
+            setPadding(0, dpToPx(8), 0, dpToPx(12))
+        }
+        val codeBox = EditText(activity).apply {
+            hint = "请输入数字验证码"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            inputType = InputType.TYPE_CLASS_NUMBER
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            filters = arrayOf(InputFilter.LengthFilter(8))
+            isSingleLine = true
+            setPadding(dpToPx(12), dpToPx(10), dpToPx(12), dpToPx(10))
+        }
+        codeBox.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                val entered = codeBox.text.toString().trim()
+                if (entered.isNotEmpty()) {
+                    loginByMobileAsync(mobile, entered)
+                }
+                true
+            } else {
+                false
+            }
+        }
+
+        val btnRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dpToPx(12), 0, 0)
+        }
+        val loginBtn = Button(activity).apply {
+            text = "登录"
+        }
+        val retryBtn = Button(activity).apply {
+            text = "重发验证码"
+        }
+        val qrBtn = Button(activity).apply {
+            text = "改用扫码"
+        }
+        val closeBtn = Button(activity).apply {
+            text = "关闭"
+        }
+
+        val weightParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        btnRow.addView(loginBtn, weightParams)
+        btnRow.addView(retryBtn, weightParams)
+        btnRow.addView(qrBtn, weightParams)
+        btnRow.addView(closeBtn, weightParams)
+
+        root.addView(title, matchWrapParams())
+        root.addView(status, matchWrapParams())
+        root.addView(codeBox, matchWrapParams())
+        root.addView(btnRow, matchWrapParams())
+
+        dialog.setContentView(root)
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dialog.setOnDismissListener {
+            if (smsDialog === dialog) {
+                smsDialog = null
+                smsDialogStatusText = null
+                smsDialogCodeInput = null
+                smsDialogRetryButton = null
+                smsDialogLoginButton = null
+            }
+        }
+
+        loginBtn.setOnClickListener {
+            val entered = codeBox.text.toString().trim()
+            if (entered.isEmpty()) {
+                status.text = "请先输入数字验证码"
+                focusSmsCodeInputWithKeyboard()
+            } else {
+                loginByMobileAsync(mobile, entered)
+            }
+        }
+        retryBtn.setOnClickListener {
+            sendSmsCodeAsync(mobile, openDialogOnSuccess = false, reason = "manual_retry")
+        }
+        qrBtn.setOnClickListener {
+            dismissSmsDialog()
+            ensureLoginDialogVisible("sms_fallback_qr", captureDialogEvent = false)
+            requestQrLogin()
+        }
+        closeBtn.setOnClickListener {
+            dismissSmsDialog()
+        }
+
+        smsDialog = dialog
+        smsDialogStatusText = status
+        smsDialogCodeInput = codeBox
+        smsDialogRetryButton = retryBtn
+        smsDialogLoginButton = loginBtn
+        dialog.show()
+        appendRuntimeLog("kugou sms login dialog shown reason=$reason")
+        if (captureDialogEvent) {
+            captureAuthEvent(eventName = "kugou_auth_dialog_shown", stage = reason)
+        }
+    }
+
+    private fun focusSmsCodeInputWithKeyboard() {
+        val edit = smsDialogCodeInput ?: return
+        edit.post {
+            edit.requestFocus()
+            val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    private fun dismissSmsDialog() {
+        smsDialog?.takeIf { it.isShowing }?.dismiss()
+        smsDialog = null
+        smsDialogStatusText = null
+        smsDialogCodeInput = null
+        smsDialogRetryButton = null
+        smsDialogLoginButton = null
     }
 
     private fun applyDirectLogin(status: KugouDirectQrStatus) {
@@ -604,4 +940,8 @@ class KugouAuthConfigBinder(
         val failureStage: String,
         val errorCode: String
     )
+
+    companion object {
+        private const val SMS_AUTO_COOLDOWN_MS = 60_000L
+    }
 }

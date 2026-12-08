@@ -389,7 +389,7 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
                     val snapshot = if (this::kugouContentBinder.isInitialized) {
                         kugouContentBinder.recommendedTracksSnapshot()
                     } else emptyList()
-                    if (snapshot.isEmpty()) {
+                    if (snapshot.isEmpty() && sourcePlaybackSession.currentKugouTrack() == null && !playbackStateStore.isUserPaused()) {
                         appendRuntimeLog("network: recommend tracks empty -> requestDailyRecommendPlayback")
                         requestDailyRecommendPlayback(reason = "wifi_reconnected", force = false)
                     }
@@ -702,10 +702,12 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
             if (hasKugouSession()) {
                 triggerKugouDailyVip(reason = "cached_session")
                 if (!kugouRestored) {
-                    requestDailyRecommendPlayback(reason = "cached_session", force = false)
+                    if (!playbackStateStore.isUserPaused()) {
+                        requestDailyRecommendPlayback(reason = "cached_session", force = false)
+                    }
                 } else {
                     val current = sourcePlaybackSession.currentKugouTrack()
-                    if (current != null) {
+                    if (current != null && !playbackStateStore.isUserPaused()) {
                         appendRuntimeLog("startup: auto-resuming restored kugou track=${current.title}")
                         playKugouTrack(current)
                     }
@@ -783,13 +785,14 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
         }
         val snapshot = playbackStateStore.readSnapshot()
         if (activeSourceMode == MusicSource.KUGOU) {
-            if (!kugouResumeStore.isToday()) {
+            val current = sourcePlaybackSession.currentKugouTrack()
+            val rtcReady = System.currentTimeMillis() > 1_700_000_000_000L
+            if (rtcReady && current == null && !kugouResumeStore.isToday()) {
                 appendRuntimeLog("triggerBootAutoResume: kugou session expired, requesting daily recommendation for new day")
                 clearKugouContentState()
                 requestDailyRecommendPlayback(reason = "boot_new_day_reset", force = true)
                 return
             }
-            val current = sourcePlaybackSession.currentKugouTrack()
             if (current != null) {
                 appendRuntimeLog("triggerBootAutoResume: resuming kugou track=${current.title}")
                 playKugouTrack(current)
@@ -1597,6 +1600,10 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
     }
 
     private fun requestDailyRecommendPlayback(reason: String, force: Boolean) {
+        if (!force && sourcePlaybackSession.currentKugouTrack() != null) {
+            appendRuntimeLog("daily recommend skip reason=$reason state=active-track-present")
+            return
+        }
         dailyRecommendCoordinator.requestPlay(
             reason = reason,
             force = force,
@@ -2166,6 +2173,7 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
         val targetTrack = snapshot.currentTrack
         appendRuntimeLog("kugou resume hit: track=${targetTrack.title} index=${snapshot.currentIndex}/${snapshot.tracks.size} context=${snapshot.sourceContext}")
 
+        dailyRecommendCoordinator.markManualQueueSelected("kugou_resume")
         kugouQueueManager.setupQueue(targetTrack, snapshot.tracks)
         sourcePlaybackSession.markKugouActive(targetTrack)
         previewArtistOverride = targetTrack.artist.ifBlank { null }

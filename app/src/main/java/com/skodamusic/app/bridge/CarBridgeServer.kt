@@ -172,6 +172,7 @@ class CarBridgeServer(
 
         return when (action) {
             "PLAY" -> {
+                CarVoiceFeedbackManager.markVoiceCommandReceived()
                 val res = PlaybackControlBus.dispatchWithResult(
                     PlaybackActions.ACTION_CMD_PLAY,
                     source = "yiyu_voice"
@@ -180,6 +181,7 @@ class CarBridgeServer(
                 200 to JSONObject().apply { put("handled", res.handled); put("detail", res.detail) }
             }
             "PAUSE" -> {
+                CarVoiceFeedbackManager.markVoiceCommandReceived()
                 val res = PlaybackControlBus.dispatchWithResult(
                     PlaybackActions.ACTION_CMD_PAUSE,
                     source = "yiyu_voice"
@@ -188,6 +190,7 @@ class CarBridgeServer(
                 200 to JSONObject().apply { put("handled", res.handled); put("detail", res.detail) }
             }
             "PLAY_PAUSE" -> {
+                CarVoiceFeedbackManager.markVoiceCommandReceived()
                 val res = PlaybackControlBus.dispatchWithResult(
                     PlaybackActions.ACTION_CMD_PLAY_PAUSE,
                     source = "yiyu_voice"
@@ -196,6 +199,7 @@ class CarBridgeServer(
                 200 to JSONObject().apply { put("handled", res.handled); put("detail", res.detail) }
             }
             "NEXT" -> {
+                CarVoiceFeedbackManager.markVoiceCommandReceived()
                 val res = PlaybackControlBus.dispatchWithResult(
                     PlaybackActions.ACTION_CMD_NEXT,
                     source = "yiyu_voice"
@@ -204,6 +208,7 @@ class CarBridgeServer(
                 200 to JSONObject().apply { put("handled", res.handled); put("detail", res.detail) }
             }
             "PREV" -> {
+                CarVoiceFeedbackManager.markVoiceCommandReceived()
                 val res = PlaybackControlBus.dispatchWithResult(
                     PlaybackActions.ACTION_CMD_PREV,
                     source = "yiyu_voice"
@@ -212,6 +217,7 @@ class CarBridgeServer(
                 200 to JSONObject().apply { put("handled", res.handled); put("detail", res.detail) }
             }
             "SEARCH_PLAY" -> {
+                CarVoiceFeedbackManager.markVoiceCommandReceived()
                 if (keyword.isEmpty()) {
                     400 to JSONObject().apply { put("error", "Missing keyword") }
                 } else {

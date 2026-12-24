@@ -127,16 +127,13 @@ class AppUpdateInstaller(
     }
 
     private fun trySilentInstall(targetApk: File): Boolean {
-        log("attempting silent install via RootShellHelper...")
-        val (ok, detail) = RootShellHelper.installApkViaRoot(targetApk)
+        log("attempting silent install via RootShellHelper (detached auto-restart)...")
+        val (ok, detail) = RootShellHelper.installApkViaRoot(
+            apkFile = targetApk,
+            restartComponent = "${appContext.packageName}/.MainActivity"
+        )
         log("RootShellHelper silent install result: ok=$ok, detail=$detail")
-        if (ok) {
-            runCatching {
-                RootShellHelper.runCommand("am start -n com.skodamusic.app/.MainActivity", 5000L)
-            }
-            return true
-        }
-        return false
+        return ok
     }
 
     private fun prepareInstallFile(apkFile: File): Result {

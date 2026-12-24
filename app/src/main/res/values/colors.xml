@@ -13,6 +13,9 @@
     <color name="text_muted">#8EA2B2</color>
     <color name="brand_primary">#5FD3FF</color>
     <color name="brand_primary_pressed">#2A9FD8</color>
+    <color name="brand_button_bg">#0E5FA8</color>
+    <color name="brand_button_bg_pressed">#0A4A85</color>
+    <color name="brand_button_border">#5FD3FF</color>
     <color name="brand_secondary">#243342</color>
     <color name="brand_secondary_pressed">#2E4353</color>
     <color name="chip_bg">#233845</color>

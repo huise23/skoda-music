@@ -11,6 +11,7 @@ import android.content.IntentFilter
 import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.skodamusic.app.MainActivity
@@ -26,6 +27,8 @@ class PlaybackService : Service(), OverlayController.Listener {
     private var hasAudioFocus: Boolean = false
 
     private var appInForeground: Boolean = true
+    private var pausedByMute: Boolean = false
+    private var lastExternalPauseAtMs: Long = 0L
     private var snapshot: PlaybackStateStore.Snapshot = PlaybackStateStore.Snapshot(
         trackTitle = "",
         trackId = "",
@@ -47,6 +50,15 @@ class PlaybackService : Service(), OverlayController.Listener {
             updatePresentation()
             com.skodamusic.app.bridge.CarBridgeManager.start(applicationContext)
             com.skodamusic.app.net.CarWifiAutoReconnectManager.onWakeup(applicationContext)
+        }
+    }
+    private val muteReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != PlaybackActions.ACTION_YECON_VOLUME_MUTE) {
+                return
+            }
+            val muted = intent.getBooleanExtra(PlaybackActions.EXTRA_YECON_MUTE, false)
+            handleCarMuteChanged(muted)
         }
     }
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
@@ -82,9 +94,12 @@ class PlaybackService : Service(), OverlayController.Listener {
             addAction("com.yecon.action.ACC_ON")
             addAction("com.yecon.action.RESUME_APPS")
             addAction("com.yecon.action.YECON_BOOT_COMPLETED")
+            addAction(PlaybackActions.ACTION_YECON_MCU_STARTUP_DONE)
+            addAction(PlaybackActions.ACTION_YECON_SYSTEM_READY)
             addAction("com.yunos.action.accstat")
         }
         registerReceiver(carWakeupReceiver, wakeupFilter)
+        registerReceiver(muteReceiver, IntentFilter(PlaybackActions.ACTION_YECON_VOLUME_MUTE))
         com.skodamusic.app.net.CarWifiAutoReconnectManager.onNetworkStateChanged = { isConnected ->
             overlayController.updateWifiState(isConnected)
         }
@@ -95,6 +110,10 @@ class PlaybackService : Service(), OverlayController.Listener {
         when (intent?.action) {
             null,
             PlaybackActions.ACTION_SERVICE_INIT -> {
+                if (intent?.getBooleanExtra(PlaybackActions.EXTRA_START_IN_BACKGROUND, false) == true) {
+                    appInForeground = false
+                    overlayController.setCollapsed(false)
+                }
                 updatePresentation()
             }
             PlaybackActions.ACTION_APP_FOREGROUND -> {
@@ -113,10 +132,18 @@ class PlaybackService : Service(), OverlayController.Listener {
                 val title = intent.getStringExtra(PlaybackActions.EXTRA_TRACK_TITLE).orEmpty()
                 val lyric = intent.getStringExtra(PlaybackActions.EXTRA_CURRENT_LYRIC).orEmpty()
                 val artist = intent.getStringExtra(PlaybackActions.EXTRA_ARTIST).orEmpty()
+                val newIsPlaying = intent.getBooleanExtra(PlaybackActions.EXTRA_IS_PLAYING, false)
+                val wasPlaying = snapshot.isPlaying
+                if (newIsPlaying) {
+                    pausedByMute = false
+                    lastExternalPauseAtMs = 0L
+                } else if (wasPlaying && !stateStore.isUserPaused()) {
+                    lastExternalPauseAtMs = SystemClock.elapsedRealtime()
+                }
                 snapshot = PlaybackStateStore.Snapshot(
                     trackTitle = title,
                     trackId = intent.getStringExtra(PlaybackActions.EXTRA_TRACK_ID).orEmpty(),
-                    isPlaying = intent.getBooleanExtra(PlaybackActions.EXTRA_IS_PLAYING, false),
+                    isPlaying = newIsPlaying,
                     hasActiveTrack = intent.getBooleanExtra(PlaybackActions.EXTRA_HAS_ACTIVE_TRACK, false),
                     positionMs = intent.getLongExtra(PlaybackActions.EXTRA_POSITION_MS, 0L).coerceAtLeast(0L),
                     durationMs = intent.getLongExtra(PlaybackActions.EXTRA_DURATION_MS, 0L).coerceAtLeast(0L),
@@ -150,6 +177,7 @@ class PlaybackService : Service(), OverlayController.Listener {
         overlayController.destroy()
         remoteControlBridge.release()
         runCatching { unregisterReceiver(carWakeupReceiver) }
+        runCatching { unregisterReceiver(muteReceiver) }
         com.skodamusic.app.net.CarWifiAutoReconnectManager.onNetworkStateChanged = null
         com.skodamusic.app.net.CarWifiAutoReconnectManager.release()
         com.skodamusic.app.bridge.CarBridgeHeartbeatManager.stop()
@@ -358,6 +386,56 @@ class PlaybackService : Service(), OverlayController.Listener {
         hasAudioFocus = false
     }
 
+    private fun handleCarMuteChanged(muted: Boolean) {
+        Log.i(LOG_TAG, "Car mute changed: muted=$muted snapshotPlaying=${snapshot.isPlaying} pausedByMute=$pausedByMute")
+        if (muted) {
+            val recentlyPausedExternally = lastExternalPauseAtMs > 0L &&
+                (SystemClock.elapsedRealtime() - lastExternalPauseAtMs) < MUTE_EXTERNAL_PAUSE_WINDOW_MS
+            val shouldPause = snapshot.isPlaying
+            if (shouldPause || recentlyPausedExternally) {
+                pausedByMute = true
+            }
+            if (shouldPause) {
+                val result = PlaybackControlBus.dispatchWithResult(
+                    action = PlaybackActions.ACTION_CMD_PAUSE,
+                    source = PlaybackActions.CMD_SOURCE_MUTE,
+                    allowToast = false
+                )
+                stateStore.saveCommandTrace(
+                    action = PlaybackActions.ACTION_CMD_PAUSE,
+                    source = PlaybackActions.CMD_SOURCE_MUTE,
+                    handled = result.handled,
+                    detail = result.detail
+                )
+                if (!result.handled) {
+                    snapshot = snapshot.copy(isPlaying = false)
+                    stateStore.saveSnapshot(snapshot)
+                } else {
+                    snapshot = snapshot.copy(isPlaying = false)
+                }
+                updatePresentation()
+            }
+        } else {
+            val shouldResume = pausedByMute && !stateStore.isUserPaused()
+            pausedByMute = false
+            lastExternalPauseAtMs = 0L
+            if (shouldResume) {
+                val result = PlaybackControlBus.dispatchWithResult(
+                    action = PlaybackActions.ACTION_CMD_PLAY,
+                    source = PlaybackActions.CMD_SOURCE_MUTE,
+                    allowToast = false
+                )
+                stateStore.saveCommandTrace(
+                    action = PlaybackActions.ACTION_CMD_PLAY,
+                    source = PlaybackActions.CMD_SOURCE_MUTE,
+                    handled = result.handled,
+                    detail = result.detail
+                )
+                updatePresentation()
+            }
+        }
+    }
+
     private companion object {
         const val LOG_TAG = "SkodaPlaybackService"
         const val NOTIFICATION_CHANNEL_ID = "playback_service_channel"
@@ -366,5 +444,6 @@ class PlaybackService : Service(), OverlayController.Listener {
         const val REQ_PREV = 2
         const val REQ_PLAY_PAUSE = 3
         const val REQ_NEXT = 4
+        const val MUTE_EXTERNAL_PAUSE_WINDOW_MS = 2_500L
     }
 }

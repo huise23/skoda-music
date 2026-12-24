@@ -75,6 +75,72 @@ object CarBridgeManager {
     }
 
     /**
+     * Uploads WAV audio recorded from the car head unit's microphone to the phone voice agent.
+     * Endpoint: POST http://<phoneIp>:<phonePort>/api/agent/audio (Content-Type: audio/wav)
+     * Expected optional JSON response: {"userText":"...", "replyText":"..."}
+     */
+    fun uploadVoiceAudio(
+        context: Context,
+        wavBytes: ByteArray,
+        onResult: (success: Boolean, statusCode: Int, targetIp: String, userText: String?, replyText: String?, errorMsg: String?) -> Unit
+    ) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val dynamicGateway = resolveHotspotGatewayIp(context)
+        val phoneIp = dynamicGateway
+            ?: prefs.getString(KEY_PHONE_IP, DEFAULT_PHONE_IP)
+            ?: DEFAULT_PHONE_IP
+        val phonePort = prefs.getInt(KEY_PHONE_PORT, DEFAULT_PHONE_PORT)
+
+        executor.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                val targetUrl = "http://$phoneIp:$phonePort/api/agent/audio"
+                val url = URL(targetUrl)
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 4000
+                    readTimeout = 15000
+                    useCaches = false
+                    setRequestProperty("Content-Type", "audio/wav")
+                    setRequestProperty("X-Audio-Source", "car-mic")
+                    setRequestProperty("X-Sample-Rate", CarMicRecorder.SAMPLE_RATE_HZ.toString())
+                    setFixedLengthStreamingMode(wavBytes.size)
+                }
+                conn.outputStream.use { os ->
+                    os.write(wavBytes)
+                    os.flush()
+                }
+                val code = conn.responseCode
+                val bodyText = runCatching {
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                }.getOrDefault("")
+                var userText: String? = null
+                var replyText: String? = null
+                if (code in 200..299 && bodyText.isNotBlank()) {
+                    runCatching {
+                        val json = org.json.JSONObject(bodyText)
+                        userText = json.optString("userText")
+                            .ifBlank { json.optString("text") }
+                            .ifBlank { null }
+                        replyText = json.optString("replyText")
+                            .ifBlank { json.optString("reply") }
+                            .ifBlank { null }
+                    }
+                }
+                Log.i(TAG, "Uploaded car mic audio (${wavBytes.size}B) to $targetUrl, HTTP $code")
+                onResult(code in 200..299, code, phoneIp, userText, replyText, if (code in 200..299) null else "HTTP $code")
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to upload car mic audio to $phoneIp:$phonePort: ${e.message}")
+                onResult(false, -1, phoneIp, null, null, e.message ?: "上传失败")
+            } finally {
+                conn?.disconnect()
+            }
+        }
+    }
+
+    /**
      * Notify phone (Yiyu App) to wake up and start listening to user's voice command.
      * Called when steering-wheel voice key or UI voice button is pressed.
      */

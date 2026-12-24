@@ -16,7 +16,7 @@ import com.skodamusic.app.R
 /**
  * OEM-style global top floating voice HUD banner.
  * Displays a single-line prominent banner docked at the top of the screen:
- * "🎙️ 正在倾听，请对手机说话..."
+ * "🎙️ 车机正在收音，请直接说话..."
  *
  * Appears above all applications (including Gaode Map and third-party launchers)
  * using WindowManager TYPE_PHONE (API 17 compatible).
@@ -45,7 +45,7 @@ object CarVoiceTopHud {
     fun show(
         context: Context,
         icon: String = "🎙️",
-        text: String = "正在倾听，请对手机说话...",
+        text: String = "车机正在收音，请直接说话...",
         autoDismissMs: Long = DEFAULT_DISMISS_DELAY_MS
     ) {
         mainHandler.post {
@@ -108,11 +108,11 @@ object CarVoiceTopHud {
         }
     }
 
-    fun showListening(context: Context, text: String = "正在倾听，请对手机说话...") {
-        show(context, icon = "🎙️", text = text, autoDismissMs = 8000L)
+    fun showListening(context: Context, text: String = "车机正在收音，请直接说话...") {
+        show(context, icon = "🎙️", text = text, autoDismissMs = 12000L)
     }
 
-    fun showSuccess(context: Context, text: String = "手机助手已就绪，请对手机说话", autoDismissMs: Long = 5000L) {
+    fun showSuccess(context: Context, text: String = "语音指令已处理", autoDismissMs: Long = 5000L) {
         show(context, icon = "✅", text = text, autoDismissMs = autoDismissMs)
     }
 

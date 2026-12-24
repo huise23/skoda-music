@@ -15,6 +15,7 @@ import android.widget.Toast
 import com.skodamusic.app.R
 import com.skodamusic.app.playback.PlaybackActions
 import com.skodamusic.app.playback.PlaybackControlBus
+import com.skodamusic.app.playback.PlaybackStateStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -53,11 +54,21 @@ object CarVoiceFeedbackManager {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val history = CopyOnWriteArrayList<VoiceEvent>()
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
+    private val micRecorder = CarMicRecorder()
     private var currentToast: Toast? = null
     private var toneGenerator: ToneGenerator? = null
     @Volatile
     private var lastTriggerElapsedMs: Long = 0L
+    @Volatile
+    private var voiceSessionStartElapsedMs: Long = 0L
+    @Volatile
+    private var pausedMusicForVoice: Boolean = false
+    @Volatile
+    private var commandReceivedDuringVoice: Boolean = false
     private const val VOICE_DEBOUNCE_MS = 650L
+    private const val RECORD_STOP_MIN_MS = 1200L
+    private const val BEEP_TO_RECORD_DELAY_MS = 180L
+    private const val RESUME_CHECK_DELAY_MS = 2500L
 
     init {
         try {
@@ -181,96 +192,240 @@ object CarVoiceFeedbackManager {
     }
 
     /**
+     * Marks that a voice command (PLAY/PAUSE/NEXT/PREV/SEARCH_PLAY) arrived from phone agent,
+     * so we do not blindly restore pre-voice playback state.
+     */
+    fun markVoiceCommandReceived() {
+        commandReceivedDuringVoice = true
+        pausedMusicForVoice = false
+    }
+
+    private fun pauseMusicForVoiceIfNeeded(context: Context): Boolean {
+        val stateStore = PlaybackStateStore(context)
+        val wasPlaying = stateStore.readSnapshot().isPlaying
+        if (!wasPlaying) {
+            return false
+        }
+        val res = PlaybackControlBus.dispatchWithResult(
+            action = PlaybackActions.ACTION_CMD_PAUSE,
+            source = PlaybackActions.CMD_SOURCE_VOICE,
+            allowToast = false
+        )
+        Log.i(TAG, "Paused music for voice input: handled=${res.handled} detail=${res.detail}")
+        return true
+    }
+
+    private fun resumeMusicAfterVoiceIfNeeded(context: Context, delayMs: Long = 0L) {
+        if (!pausedMusicForVoice) return
+        val resumeTask = Runnable {
+            if (!pausedMusicForVoice || commandReceivedDuringVoice) {
+                return@Runnable
+            }
+            val stateStore = PlaybackStateStore(context)
+            pausedMusicForVoice = false
+            if (stateStore.isUserPaused()) {
+                return@Runnable
+            }
+            val res = PlaybackControlBus.dispatchWithResult(
+                action = PlaybackActions.ACTION_CMD_PLAY,
+                source = PlaybackActions.CMD_SOURCE_VOICE,
+                allowToast = false
+            )
+            Log.i(TAG, "Resumed music after voice input: handled=${res.handled} detail=${res.detail}")
+        }
+        if (delayMs > 0L) {
+            mainHandler.postDelayed(resumeTask, delayMs)
+        } else {
+            mainHandler.post(resumeTask)
+        }
+    }
+
+    /**
      * Main entry point when a voice button / hardware intent is intercepted.
      */
     fun onVoiceTriggered(context: Context, sourceAction: String) {
+        val appContext = context.applicationContext
         val nowElapsed = SystemClock.elapsedRealtime()
+
+        // If already recording from car mic and pressed again after 1.2s, stop & submit immediately.
+        if (micRecorder.isRecording()) {
+            if (nowElapsed - voiceSessionStartElapsedMs >= RECORD_STOP_MIN_MS) {
+                Log.i(TAG, "Second voice press while recording -> stopping car mic capture")
+                micRecorder.stop()
+            } else {
+                Log.d(TAG, "Ignored bounce during early voice recording")
+            }
+            return
+        }
+
         if (sourceAction != "UI_MANUAL_TEST" && nowElapsed - lastTriggerElapsedMs < VOICE_DEBOUNCE_MS) {
             Log.d(TAG, "Debounced duplicate voice trigger: source=$sourceAction")
             return
         }
         lastTriggerElapsedMs = nowElapsed
+        voiceSessionStartElapsedMs = nowElapsed
+        commandReceivedDuringVoice = false
+
         val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
         Log.i(TAG, "onVoiceTriggered: source=$sourceAction at $timeStr")
 
-        // 1. Instant auditory tone (driver hears instant response within milliseconds)
-        playTone(context, ToneGenerator.TONE_PROP_BEEP, 120)
+        // 1. Immediately pause music so car mic captures voice cleanly instead of speaker output
+        pausedMusicForVoice = pauseMusicForVoiceIfNeeded(appContext)
 
-        // 2. Ensure CarBridge server is up and heartbeat keep-alive is active
-        CarBridgeManager.start(context)
-        CarBridgeHeartbeatManager.start(context)
-        CarBridgeHeartbeatManager.pingNow(context)
+        // 2. Instant auditory feedback tone
+        playTone(appContext, ToneGenerator.TONE_PROP_BEEP, 120)
 
-        // 3. Resolve phone IP and display visual HUD
-        val phoneIp = CarBridgeManager.getPhoneIp(context)
-        val initialDetail = "正在呼叫手机语音助手 ($phoneIp)..."
+        // 3. Ensure CarBridge server & keep-alive heartbeat are running
+        CarBridgeManager.start(appContext)
+        CarBridgeHeartbeatManager.start(appContext)
+        CarBridgeHeartbeatManager.pingNow(appContext)
+
+        val phoneIp = CarBridgeManager.getPhoneIp(appContext)
+        val pauseHint = if (pausedMusicForVoice) "（已暂停音乐）" else ""
         val event = VoiceEvent(
             time = timeStr,
             source = sourceAction,
-            detail = initialDetail,
+            detail = "车机麦克风收音中$pauseHint -> $phoneIp",
             isSuccess = null
         )
-        addHistoryEvent(context, event)
+        addHistoryEvent(appContext, event)
 
-        // Global top floating HUD (OEM-style floating top banner)
-        CarVoiceTopHud.showListening(context, "正在倾听，请对手机说话...")
-
+        CarVoiceTopHud.showListening(appContext, "车机正在收音$pauseHint，请直接说话…")
         showVoiceToast(
-            context = context,
-            title = "已接收方向盘语音按键",
-            message = "正在唤醒手机端易语助手 ($phoneIp)...",
+            context = appContext,
+            title = "车机语音已唤醒",
+            message = "请直接对车机说话$pauseHint，说完自动识别",
             icon = "🎙️"
         )
+        sendRuntimeBroadcast(appContext, "[VoiceKey] 收到按键: $sourceAction，已启动车机收音$pauseHint")
 
-        // Broadcast to runtime log if MainActivity is listening
-        sendRuntimeBroadcast(context, "[VoiceKey] 收到按键: $sourceAction, 呼叫目标: $phoneIp")
+        // Delay starting AudioRecord slightly so the confirmation beep is not captured.
+        mainHandler.postDelayed({
+            startCarMicCapture(appContext, event, phoneIp, pauseHint)
+        }, BEEP_TO_RECORD_DELAY_MS)
+    }
 
-        // 4. Send asynchronous wake request to phone
-        CarBridgeManager.notifyVoiceTriggered(context) { success, statusCode, targetIp, errorMsg ->
-            mainHandler.post {
-                if (success) {
-                    playTone(context, ToneGenerator.TONE_PROP_ACK, 180)
-                    val successMsg = "手机端易语助手已就绪，请对手机说话"
-                    event.detail = "手机已唤醒 (HTTP $statusCode)"
-                    event.isSuccess = true
-                    saveHistory(context)
-                    notifyListeners()
+    private fun startCarMicCapture(
+        context: Context,
+        event: VoiceEvent,
+        phoneIp: String,
+        pauseHint: String
+    ) {
+        micRecorder.start(object : CarMicRecorder.Listener {
+            override fun onStarted() {
+                CarVoiceTopHud.showListening(context, "车机正在收音$pauseHint，说完自动发送（再按可提前结束）")
+            }
 
-                    CarVoiceTopHud.showSuccess(context, "手机端易语助手已就绪，请对手机说话", autoDismissMs = 6000L)
+            override fun onLevelChanged(rmsNormalized: Float, elapsedMs: Long) {
+                val sec = elapsedMs / 1000L
+                val bars = when {
+                    rmsNormalized > 0.55f -> "▅▆▇"
+                    rmsNormalized > 0.25f -> "▃▄▅"
+                    rmsNormalized > 0.08f -> "▂▃"
+                    else -> "▁"
+                }
+                CarVoiceTopHud.showListening(context, "车机收音中 $bars ${sec}s$pauseHint（再按结束）")
+            }
 
-                    showVoiceToast(
-                        context = context,
-                        title = "✅ 手机语音助手已唤醒",
-                        message = successMsg,
-                        icon = "✅"
-                    )
-                    sendRuntimeBroadcast(context, "[VoiceKey] 手机唤醒成功 (HTTP $statusCode)")
-                } else {
-                    playTone(context, ToneGenerator.TONE_PROP_NACK, 220)
-                    val failReason = errorMsg ?: "HTTP $statusCode 无响应"
-                    event.detail = "未连接到手机 ($failReason)"
+            override fun onCompleted(wavBytes: ByteArray, durationMs: Long, hadSpeech: Boolean) {
+                if (!hadSpeech || wavBytes.size <= 4400) {
+                    event.detail = "未检测到语音 (${durationMs}ms)"
                     event.isSuccess = false
-
-                    val fallback = getFallbackAction(context)
-                    val fallbackExecuted = executeFallbackAction(context, fallback, targetIp)
-
-                    if (fallbackExecuted.isNotEmpty()) {
-                        event.detail += " -> $fallbackExecuted"
-                    }
                     saveHistory(context)
                     notifyListeners()
+                    playTone(context, ToneGenerator.TONE_PROP_NACK, 160)
+                    CarVoiceTopHud.showError(context, "未听到声音，已恢复播放", autoDismissMs = 3000L)
+                    resumeMusicAfterVoiceIfNeeded(context)
+                    return
+                }
 
-                    val fallbackHint = if (fallbackExecuted.isNotEmpty()) "，已自动：$fallbackExecuted" else ""
-                    CarVoiceTopHud.showError(
-                        context,
-                        "手机未连接 ($phoneIp)$fallbackHint",
-                        autoDismissMs = 4500L
-                    )
-
-                    sendRuntimeBroadcast(context, "[VoiceKey] 手机未响应 ($failReason), 兜底: $fallback")
+                CarVoiceTopHud.showListening(context, "正在将车机录音发送至手机识别 (${wavBytes.size / 1024}KB)…")
+                CarBridgeManager.uploadVoiceAudio(context, wavBytes) { success, statusCode, targetIp, userText, replyText, errorMsg ->
+                    mainHandler.post {
+                        if (success) {
+                            playTone(context, ToneGenerator.TONE_PROP_ACK, 180)
+                            val summary = buildString {
+                                if (!userText.isNullOrBlank()) append("“$userText”")
+                                if (!replyText.isNullOrBlank()) {
+                                    if (isNotEmpty()) append(" -> ")
+                                    append(replyText)
+                                }
+                                if (isEmpty()) append("手机已接收车机音频 (HTTP $statusCode)")
+                            }
+                            event.detail = summary
+                            event.isSuccess = true
+                            saveHistory(context)
+                            notifyListeners()
+                            if (!userText.isNullOrBlank()) {
+                                CarVoiceTopHud.showVoiceContent(context, userText, replyText, autoDismissMs = 6500L)
+                            } else {
+                                CarVoiceTopHud.showSuccess(context, summary, autoDismissMs = 5000L)
+                            }
+                            sendRuntimeBroadcast(context, "[VoiceKey] 车机音频识别成功: $summary")
+                            // Wait briefly for phone to dispatch PLAY/PAUSE/SEARCH_PLAY before resuming
+                            resumeMusicAfterVoiceIfNeeded(context, delayMs = RESUME_CHECK_DELAY_MS)
+                        } else if (statusCode == 404 || statusCode == 405) {
+                            // Phone Yiyu does not yet expose /api/agent/audio; notify honestly and wake as fallback.
+                            event.detail = "车机已录音(${wavBytes.size / 1024}KB)，但手机易语未开放 /api/agent/audio (HTTP $statusCode)"
+                            event.isSuccess = false
+                            saveHistory(context)
+                            notifyListeners()
+                            playTone(context, ToneGenerator.TONE_PROP_NACK, 200)
+                            CarVoiceTopHud.showError(
+                                context,
+                                "车机已收音，但手机易语需升级支持 /api/agent/audio",
+                                autoDismissMs = 6500L
+                            )
+                            sendRuntimeBroadcast(
+                                context,
+                                "[VoiceKey] 手机易语($targetIp)未实现 POST /api/agent/audio (HTTP $statusCode)，已尝试回退 wake"
+                            )
+                            CarBridgeManager.notifyVoiceTriggered(context) { _, _, _, _ -> }
+                            resumeMusicAfterVoiceIfNeeded(context, delayMs = RESUME_CHECK_DELAY_MS)
+                        } else {
+                            playTone(context, ToneGenerator.TONE_PROP_NACK, 220)
+                            val failReason = errorMsg ?: "HTTP $statusCode 无响应"
+                            event.detail = "发送录音失败 ($failReason)"
+                            event.isSuccess = false
+                            val fallback = getFallbackAction(context)
+                            val fallbackExecuted = if (fallback == FALLBACK_PLAY_PAUSE && pausedMusicForVoice) {
+                                "" // Don't double-toggle pause if we already paused for voice
+                            } else {
+                                executeFallbackAction(context, fallback, targetIp)
+                            }
+                            if (fallbackExecuted.isNotEmpty()) {
+                                event.detail += " -> $fallbackExecuted"
+                            }
+                            saveHistory(context)
+                            notifyListeners()
+                            val fallbackHint = if (fallbackExecuted.isNotEmpty()) "，已自动：$fallbackExecuted" else ""
+                            CarVoiceTopHud.showError(
+                                context,
+                                "手机未连接 ($phoneIp)$fallbackHint",
+                                autoDismissMs = 4500L
+                            )
+                            sendRuntimeBroadcast(context, "[VoiceKey] 手机未响应 ($failReason), 兜底: $fallback")
+                            if (fallbackExecuted.isEmpty()) {
+                                resumeMusicAfterVoiceIfNeeded(context)
+                            }
+                        }
+                    }
                 }
             }
-        }
+
+            override fun onError(message: String) {
+                mainHandler.post {
+                    playTone(context, ToneGenerator.TONE_PROP_NACK, 220)
+                    event.detail = message
+                    event.isSuccess = false
+                    saveHistory(context)
+                    notifyListeners()
+                    CarVoiceTopHud.showError(context, message, autoDismissMs = 5000L)
+                    sendRuntimeBroadcast(context, "[VoiceKey] $message")
+                    resumeMusicAfterVoiceIfNeeded(context)
+                }
+            }
+        })
     }
 
     private fun executeFallbackAction(context: Context, fallbackType: String, phoneIp: String): String {

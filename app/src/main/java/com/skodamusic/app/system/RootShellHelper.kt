@@ -2,6 +2,7 @@ package com.skodamusic.app.system
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.util.Log
 import java.io.BufferedReader
@@ -93,15 +94,117 @@ object RootShellHelper {
         }
     }
 
+    const val SYSTEM_APP_TARGET_PATH = "/system/app/SkodaMusic.apk"
+
+    enum class SystemAppState {
+        NOT_SYSTEM,
+        SYSTEM_SYNCED,
+        SYSTEM_OUTDATED_UPDATED_DATA
+    }
+
+    data class SystemAppStatus(
+        val state: SystemAppState,
+        val isSystemFlag: Boolean,
+        val isUpdatedSystemApp: Boolean,
+        val currentCodePath: String,
+        val currentVersionName: String,
+        val systemApkVersionName: String?,
+        val systemApkExists: Boolean
+    )
+
+    fun inspectSystemAppStatus(context: Context): SystemAppStatus {
+        val appInfo = context.applicationInfo
+        val flags = appInfo.flags
+        val isSystemFlag = (flags and ApplicationInfo.FLAG_SYSTEM) != 0
+        val isUpdatedSystemApp = (flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+        val currentCodePath = appInfo.sourceDir.orEmpty()
+        val pm = context.packageManager
+        val currentVersionName = runCatching {
+            pm.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+        }.getOrDefault("")
+        val sysFile = File(SYSTEM_APP_TARGET_PATH)
+        val sysExists = sysFile.exists() && sysFile.length() > 0L
+        val sysVersion = if (sysExists) {
+            runCatching {
+                pm.getPackageArchiveInfo(SYSTEM_APP_TARGET_PATH, 0)?.versionName
+            }.getOrNull()
+        } else {
+            null
+        }
+        val state = when {
+            isUpdatedSystemApp || (sysExists && currentCodePath.startsWith("/data/app/")) -> {
+                if (sysVersion != null && currentVersionName.isNotEmpty() && sysVersion == currentVersionName && !isUpdatedSystemApp) {
+                    SystemAppState.SYSTEM_SYNCED
+                } else {
+                    SystemAppState.SYSTEM_OUTDATED_UPDATED_DATA
+                }
+            }
+            isSystemFlag || currentCodePath.startsWith("/system/app/") -> {
+                SystemAppState.SYSTEM_SYNCED
+            }
+            sysExists -> {
+                // File was just copied into /system/app before reboot
+                if (sysVersion != null && currentVersionName.isNotEmpty() && sysVersion == currentVersionName) {
+                    SystemAppState.SYSTEM_SYNCED
+                } else {
+                    SystemAppState.SYSTEM_OUTDATED_UPDATED_DATA
+                }
+            }
+            else -> SystemAppState.NOT_SYSTEM
+        }
+        return SystemAppStatus(
+            state = state,
+            isSystemFlag = isSystemFlag,
+            isUpdatedSystemApp = isUpdatedSystemApp,
+            currentCodePath = currentCodePath,
+            currentVersionName = currentVersionName,
+            systemApkVersionName = sysVersion,
+            systemApkExists = sysExists
+        )
+    }
+
     /**
      * Installs an APK silently via Root with full UID 1000 / PM access bypass.
      * Copies the APK to /data/local/tmp/silent_install_temp.apk, sets 777, and runs pm install.
+     *
+     * When [restartComponent] is provided (for self-update), spawns a detached root shell script
+     * so `am start` executes even after `pm install -r` SIGKILLs the current app process.
      */
-    fun installApkViaRoot(apkFile: File): Pair<Boolean, String> {
+    fun installApkViaRoot(apkFile: File, restartComponent: String? = null): Pair<Boolean, String> {
         if (!apkFile.exists()) {
             return false to "安装包文件不存在: ${apkFile.absolutePath}"
         }
         val tmpPath = "/data/local/tmp/silent_install_temp.apk"
+        if (!restartComponent.isNullOrBlank()) {
+            if (!isRootAvailable()) {
+                return false to "未检测到 Root 权限 (uid=0)"
+            }
+            val scriptPath = "/data/local/tmp/skoda_self_update.sh"
+            val dollar = "$"
+            val script = buildString {
+                append("#!/system/bin/sh\n")
+                append("settings put secure install_non_market_apps 1\n")
+                append("cat \"${apkFile.absolutePath}\" > \"$tmpPath\"\n")
+                append("chmod 777 \"$tmpPath\"\n")
+                append("OUT=${dollar}(pm install -r \"$tmpPath\" 2>&1)\n")
+                append("rm -f \"$tmpPath\"\n")
+                append("echo \"${dollar}OUT\" > /data/local/tmp/skoda_self_update.log\n")
+                append("sleep 1\n")
+                append("case \"${dollar}OUT\" in *Success*) am start -n $restartComponent ;; esac\n")
+                append("rm -f \"$scriptPath\"\n")
+            }
+            val writeAndRun = listOf(
+                "cat <<'SKODA_EOF' > \"$scriptPath\"\n${script}SKODA_EOF",
+                "chmod 755 \"$scriptPath\"",
+                "(trap '' HUP; sh \"$scriptPath\" </dev/null >/dev/null 2>&1) &"
+            )
+            val result = runCommands(writeAndRun, 15000L)
+            return if (result.isSuccess) {
+                true to "已启动独立 Root 静默更新进程，安装完成后将自动重启应用"
+            } else {
+                false to "启动静默更新脚本失败 (退出码 ${result.exitCode}): ${result.stderr.ifBlank { result.stdout }}"
+            }
+        }
         val commands = listOf(
             "settings put secure install_non_market_apps 1",
             "cat \"${apkFile.absolutePath}\" > \"$tmpPath\"",
@@ -148,7 +251,7 @@ object RootShellHelper {
      */
     fun convertToSystemApp(context: Context): Pair<Boolean, String> {
         val apkPath = context.packageCodePath
-        val targetPath = "/system/app/SkodaMusic.apk"
+        val targetPath = SYSTEM_APP_TARGET_PATH
         val commands = listOf(
             "mount -o remount,rw /system",
             "cat \"$apkPath\" > \"$targetPath\"",
@@ -160,7 +263,7 @@ object RootShellHelper {
         val targetFile = File(targetPath)
         val success = result.isSuccess && targetFile.exists() && targetFile.length() > 0L
         return if (success) {
-            true to "已成功固化到 $targetPath！\n\n应用已升级为车机原生系统应用，重启车机后生效，开机将拥有系统级最高自启优先级与防杀保护！"
+            true to "已成功同步并固化到 $targetPath！\n\n应用已升级为车机原生系统应用（重启车机后彻底生效），享有系统级最高自启优先级与防杀保护。\n\n提示：今后通过 OTA/安装包更新时，新版会安装在 /data/app 下但仍保留系统应用身份；若想避免恢复出厂回退旧版，可在更新后再次点击“同步新版到 /system/app”。"
         } else {
             false to "固化失败 (退出码 ${result.exitCode}): ${result.stderr.ifBlank { result.stdout }}"
         }

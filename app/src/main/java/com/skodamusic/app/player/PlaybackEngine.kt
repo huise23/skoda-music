@@ -18,6 +18,7 @@ interface PlaybackEngineCallback {
     fun onError(code: Int, detail: String)
     fun onBufferingStart()
     fun onBufferingEnd()
+    fun onPlayStateChanged(isPlaying: Boolean, reason: String) {}
 }
 
 interface PlaybackEngine {
@@ -62,6 +63,25 @@ class ExoPlaybackEngine(
 
         var preparedNotified = false
         var buffering = false
+        var lastReportedEffectivePlaying: Boolean? = null
+
+        fun notifyEffectivePlayState(reason: String) {
+            if (!preparedNotified) {
+                return
+            }
+            val state = player.playbackState
+            if (state == Player.STATE_IDLE || state == Player.STATE_ENDED) {
+                return
+            }
+            val effectivePlaying = player.playWhenReady &&
+                player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+            if (lastReportedEffectivePlaying == effectivePlaying) {
+                return
+            }
+            lastReportedEffectivePlaying = effectivePlaying
+            log("engine effectivePlayState=$effectivePlaying reason=$reason state=$state pwr=${player.playWhenReady} suppress=${player.playbackSuppressionReason}")
+            callback.onPlayStateChanged(effectivePlaying, reason)
+        }
 
         player.setAudioAttributes(
             ExoAudioAttributes.Builder()
@@ -81,15 +101,49 @@ class ExoPlaybackEngine(
                     Player.STATE_READY -> {
                         if (!preparedNotified) {
                             preparedNotified = true
+                            lastReportedEffectivePlaying = player.playWhenReady &&
+                                player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
                             callback.onPrepared()
                         }
                         if (buffering) {
                             buffering = false
                             callback.onBufferingEnd()
                         }
+                        notifyEffectivePlayState("state_ready")
                     }
                     Player.STATE_ENDED -> {
+                        lastReportedEffectivePlaying = false
                         callback.onCompletion()
+                    }
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                val reasonLabel = when (reason) {
+                    Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS -> "audio_focus_loss"
+                    Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY -> "becoming_noisy"
+                    Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE -> "remote"
+                    Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST -> "user_request"
+                    else -> "pwr_reason_$reason"
+                }
+                notifyEffectivePlayState(reasonLabel)
+            }
+
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                val reasonLabel = when (playbackSuppressionReason) {
+                    Player.PLAYBACK_SUPPRESSION_REASON_NONE -> "suppression_cleared"
+                    Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS -> "audio_focus_transient_loss"
+                    else -> "suppression_$playbackSuppressionReason"
+                }
+                notifyEffectivePlayState(reasonLabel)
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (preparedNotified && player.playbackState == Player.STATE_READY) {
+                    if (!isPlaying && lastReportedEffectivePlaying == true) {
+                        notifyEffectivePlayState("is_playing_false")
+                    } else if (isPlaying && lastReportedEffectivePlaying == false) {
+                        notifyEffectivePlayState("is_playing_true")
                     }
                 }
             }

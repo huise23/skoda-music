@@ -1503,11 +1503,21 @@
                         android:textColor="@color/text_muted"
                         android:textSize="14sp" />
 
+                    <TextView
+                        android:id="@+id/system_app_status_value"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:fontFamily="sans-serif-medium"
+                        android:text="固化状态：检测中..."
+                        android:textColor="@color/text_secondary"
+                        android:textSize="14sp" />
+
                     <Button
                         android:id="@+id/btn_convert_to_system_app"
                         android:layout_width="match_parent"
                         android:layout_height="48dp"
-                        android:layout_marginTop="12dp"
+                        android:layout_marginTop="8dp"
                         android:background="@drawable/button_secondary"
                         android:fontFamily="sans-serif-medium"
                         android:text="一键将本应用固化为系统应用 (/system/app)"
@@ -1811,7 +1821,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:fontFamily="sans-serif-medium"
-                            android:text="高德地图车机版 6.6.0 (红绿灯倒计时增强版)"
+                            android:text="高德地图车机版 (6.5.0 ~ 8.1.0 官方直链)"
                             android:textColor="@color/brand_primary"
                             android:textSize="18sp" />
 
@@ -1828,7 +1838,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="特性：官方 6.6.0 稳定版，适配 Android 4.0+ (minSdk 14)，强化实时红绿灯倒计时推演、车道级引导，专为 1GB 内存优化"
+                            android:text="内置 6.5 / 6.6(推荐) / 7.1(均衡) / 7.5b / 8.1(最高实测兼容) 官方 CDN 直链，均已校验 minSdk 14-15 与 armeabi-v7a"
                             android:textColor="@color/text_muted"
                             android:textSize="13sp" />
 
@@ -1861,8 +1871,8 @@
                                 android:layout_height="46dp"
                                 android:layout_weight="1.2"
                                 android:background="@drawable/button_primary"
-                                android:text="官方直链下载并安装"
-                                android:textColor="@color/text_primary"
+                                android:text="选择版本下载 (6.5~8.1)"
+                                android:textColor="@color/white"
                                 android:textSize="14sp" />
 
                             <Space

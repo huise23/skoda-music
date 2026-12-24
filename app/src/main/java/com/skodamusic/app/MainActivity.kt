@@ -822,6 +822,7 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
 
     override fun onResume() {
         super.onResume()
+        refreshSystemAppStatusUi()
         sendPlaybackServiceIntent(PlaybackActions.ACTION_APP_FOREGROUND)
         reportPlaybackStateToService(force = true)
     }
@@ -1281,7 +1282,9 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
             }
         } else {
             pendingAutoResumeTrack = null
-            playbackStateStore.setUserPaused(true)
+            if (source != PlaybackActions.CMD_SOURCE_MUTE && source != PlaybackActions.CMD_SOURCE_VOICE) {
+                playbackStateStore.setUserPaused(true)
+            }
             appendRuntimeLog("$source kugou play/pause -> pause")
             pauseRequestedRequestId = playbackRequestId
             playbackEngine?.pause()
@@ -2490,6 +2493,10 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
                         if (requestId != playbackRequestId) {
                             return
                         }
+                        if (pauseRequestedRequestId == requestId) {
+                            appendRuntimeLog("kugou prepared requestId=$requestId skipped reason=pause-requested")
+                            return
+                        }
                         sourcePlaybackSession.markKugouActive(track)
                         refreshCurrentPlaybackViews("kugou_prepared")
                         observePlaybackAudioSession(source = "kugou_on_prepared")
@@ -2590,6 +2597,10 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
 
                     override fun onBufferingEnd() {
                         appendRuntimeLog("kugou buffering end track=${track.title}")
+                    }
+
+                    override fun onPlayStateChanged(isPlaying: Boolean, reason: String) {
+                        syncPlaybackStateFromEngine(requestId, isPlaying, reason)
                     }
                 }
             )
@@ -3782,7 +3793,9 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
 
     private fun pausePlayback(source: String) {
         cancelNetworkRecoveryRetry()
-        playbackStateStore.setUserPaused(true)
+        if (source != PlaybackActions.CMD_SOURCE_MUTE && source != PlaybackActions.CMD_SOURCE_VOICE) {
+            playbackStateStore.setUserPaused(true)
+        }
         pauseRequestedRequestId = playbackRequestId
         stopDownloadController()
         playbackEngine?.pause()
@@ -4019,11 +4032,11 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
                             )
                         )
                         runOnUiThread {
+                            if (pauseRequestedRequestId == requestId) {
+                                return@runOnUiThread
+                            }
                             updateState {
                                 it.copy(
-                                    isPlaying = true,
-                                    playbackStatusRes = R.string.status_playing,
-                                    playPauseLabelRes = R.string.action_pause,
                                     feedbackText = "动作反馈：缓冲中 ${track.title}"
                                 )
                             }
@@ -4050,15 +4063,19 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
                             )
                         )
                         runOnUiThread {
+                            if (pauseRequestedRequestId == requestId) {
+                                return@runOnUiThread
+                            }
                             updateState {
                                 it.copy(
-                                    isPlaying = true,
-                                    playbackStatusRes = R.string.status_playing,
-                                    playPauseLabelRes = R.string.action_pause,
                                     feedbackText = "动作反馈：正在播放 ${track.title}"
                                 )
                             }
                         }
+                    }
+
+                    override fun onPlayStateChanged(isPlaying: Boolean, reason: String) {
+                        syncPlaybackStateFromEngine(requestId, isPlaying, reason)
                     }
                 }
             )
@@ -4708,6 +4725,10 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
                             )
                         )
                     }
+
+                    override fun onPlayStateChanged(isPlaying: Boolean, reason: String) {
+                        syncPlaybackStateFromEngine(requestId, isPlaying, reason)
+                    }
                 }
             )
                     appendRuntimeLog("cache playback prepareAsync requestId=$requestId")
@@ -4839,6 +4860,32 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
         )
         playbackEngine = created
         return created
+    }
+
+    private fun syncPlaybackStateFromEngine(requestId: Int, isPlaying: Boolean, reason: String) {
+        if (requestId != playbackRequestId) {
+            return
+        }
+        runOnUiThread {
+            if (requestId != playbackRequestId) {
+                return@runOnUiThread
+            }
+            if (isPlaying && pauseRequestedRequestId == requestId) {
+                return@runOnUiThread
+            }
+            if (uiState.isPlaying == isPlaying) {
+                return@runOnUiThread
+            }
+            appendRuntimeLog("engine state sync requestId=$requestId isPlaying=$isPlaying reason=$reason")
+            updateState {
+                it.copy(
+                    isPlaying = isPlaying,
+                    playbackStatusRes = if (isPlaying) R.string.status_playing else R.string.status_paused,
+                    playPauseLabelRes = if (isPlaying) R.string.action_pause else R.string.action_play
+                )
+            }
+            reportPlaybackStateToService(force = true)
+        }
     }
 
     private fun releasePlayer() {
@@ -5709,22 +5756,58 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
         }
     }
 
+    private fun refreshSystemAppStatusUi() {
+        val statusView = findViewById<TextView>(R.id.system_app_status_value) ?: return
+        val convertButton = findViewById<Button>(R.id.btn_convert_to_system_app)
+        val status = RootShellHelper.inspectSystemAppStatus(this)
+        when (status.state) {
+            RootShellHelper.SystemAppState.SYSTEM_SYNCED -> {
+                val sysVer = status.systemApkVersionName ?: status.currentVersionName
+                statusView.text = "固化状态：🟢 已固化为系统应用 (/system/app，v$sysVer)"
+                statusView.setTextColor(Color.parseColor("#00D26A"))
+                convertButton?.text = "已固化 (点击可重新同步到 /system/app)"
+            }
+            RootShellHelper.SystemAppState.SYSTEM_OUTDATED_UPDATED_DATA -> {
+                val sysVer = status.systemApkVersionName ?: "未知旧版"
+                statusView.text = "固化状态：🟡 系统应用已通过更新覆盖 (当前 v${status.currentVersionName}，/system 为 v$sysVer)"
+                statusView.setTextColor(Color.parseColor("#FFAB00"))
+                convertButton?.text = "同步新版 (v${status.currentVersionName}) 到 /system/app"
+            }
+            RootShellHelper.SystemAppState.NOT_SYSTEM -> {
+                statusView.text = "固化状态：⚪ 未固化（当前为普通应用 /data/app，v${status.currentVersionName}）"
+                statusView.setTextColor(resources.getColor(R.color.text_secondary))
+                convertButton?.text = "一键将本应用固化为系统应用 (/system/app)"
+            }
+        }
+    }
+
     private fun promptConvertToSystemApp() {
         appendRuntimeLog("promptConvertToSystemApp requested")
+        val status = RootShellHelper.inspectSystemAppStatus(this)
+        val currentHint = when (status.state) {
+            RootShellHelper.SystemAppState.SYSTEM_SYNCED ->
+                "当前状态：已固化（运行于 /system/app，v${status.currentVersionName}）。"
+            RootShellHelper.SystemAppState.SYSTEM_OUTDATED_UPDATED_DATA ->
+                "当前状态：已具备系统应用身份，但新版本 v${status.currentVersionName} 位于 /data/app，/system/app 内仍为旧版 v${status.systemApkVersionName ?: "未知"}（恢复出厂会回退旧版）。"
+            RootShellHelper.SystemAppState.NOT_SYSTEM ->
+                "当前状态：未固化（普通用户应用 /data/app，v${status.currentVersionName}）。"
+        }
         AlertDialog.Builder(this)
             .setTitle("固化为系统原生应用 (/system/app)")
             .setMessage(
-                "本功能将利用 Root 权限将本应用复制到车机只读系统分区 (/system/app/SkodaMusic.apk)：\n\n" +
-                "• 拥有原生系统级常驻特权，彻底免疫系统内存清理与省电策略杀后台\n" +
-                "• 享有原生开机广播最高优先级，彻底解决开机/熄火唤醒不自启问题\n" +
-                "• 需要车机拥有有效 Root 权限 (uid=0) 及 /system 读写权限\n\n" +
-                "确定要立即固化为系统应用吗？"
+                "$currentHint\n\n" +
+                "本功能将利用 Root 权限将当前版本复制到车机系统分区 (${RootShellHelper.SYSTEM_APP_TARGET_PATH})：\n\n" +
+                "• 拥有原生系统级常驻特权，免疫低内存清理与省电策略杀后台\n" +
+                "• 享有原生开机广播最高优先级，绕过 stopped 状态限制\n" +
+                "• 更新后通常仍保留系统身份，无需每次重固化；但若想避免恢复出厂回退旧版，可点此同步新版\n\n" +
+                "确定立即写入 /system/app 吗？"
             )
-            .setPositiveButton("立即固化") { _, _ ->
+            .setPositiveButton("立即固化 / 同步") { _, _ ->
                 showToastMessage("正在通过 Root 固化为系统应用，请稍候…")
                 backgroundExecutor.execute {
                     val (ok, msg) = RootShellHelper.convertToSystemApp(this)
                     runOnUiThread {
+                        refreshSystemAppStatusUi()
                         AlertDialog.Builder(this)
                             .setTitle(if (ok) "固化成功" else "固化失败")
                             .setMessage(msg)

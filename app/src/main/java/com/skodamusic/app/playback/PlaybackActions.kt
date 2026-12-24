@@ -17,8 +17,17 @@ object PlaybackActions {
     const val CMD_SOURCE_OVERLAY = "overlay"
     const val CMD_SOURCE_MEDIA_BUTTON = "media_button"
     const val CMD_SOURCE_AUDIO_FOCUS = "audio_focus"
+    const val CMD_SOURCE_MUTE = "mute"
+    const val CMD_SOURCE_VOICE = "voice"
     const val CMD_SOURCE_UI = "ui"
     const val CMD_SOURCE_HARDWARE_KEY = "hardware_key"
+
+    const val ACTION_YECON_VOLUME_MUTE = "com.yecon.action.VOLUME_MUTE"
+    const val EXTRA_YECON_MUTE = "mute"
+    const val ACTION_YECON_MCU_STARTUP_DONE = "com.yecon.action.MCU_STARTUP_DONE"
+    const val ACTION_YECON_SYSTEM_READY = "com.yecon.action.YECON_SYSTEM_READY"
+
+    const val EXTRA_START_IN_BACKGROUND = "extra_start_in_background"
 
     const val EXTRA_TRACK_TITLE = "extra_track_title"
     const val EXTRA_ARTIST = "extra_artist"

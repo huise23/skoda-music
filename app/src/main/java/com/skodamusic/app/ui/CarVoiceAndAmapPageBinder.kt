@@ -317,43 +317,61 @@ class CarVoiceAndAmapPageBinder(
             tvAmapStatus.text = "当前状态: 已安装 v$installedVersion"
             tvAmapStatus.setTextColor(Color.parseColor("#00D26A"))
             btnAmapLaunch.visibility = View.VISIBLE
-            btnAmapDownload.text = "覆盖重装 6.6.0"
+            btnAmapDownload.text = "切换/重装版本 (6.5~8.1)"
         } else {
-            tvAmapStatus.text = "当前状态: 未安装 (推荐安装 6.6.0 红绿灯倒计时增强版)"
+            tvAmapStatus.text = "当前状态: 未安装 (推荐 6.6.0 / 7.1.0 正式版)"
             tvAmapStatus.setTextColor(Color.parseColor("#FFAB00"))
             btnAmapLaunch.visibility = View.GONE
-            btnAmapDownload.text = "官方直链下载并安装"
+            btnAmapDownload.text = "选择版本下载 (6.5~8.1)"
         }
     }
 
     private fun promptDownloadAmap() {
+        val releases = Amap65Manager.AVAILABLE_RELEASES
+        val labels = releases.map { r ->
+            "${r.displayTitle}\n${r.versionName} · ${r.sizeMbText} · minSdk ${r.minSdk} · ${r.description}"
+        }.toTypedArray()
+
         AlertDialog.Builder(activity)
-            .setTitle("下载安装高德地图车机版 6.6.0")
-            .setMessage(
-                "安装包信息：\n" +
-                "• 版本号：Auto_V6.6.0.602552_release_signed (官方原版)\n" +
-                "• 核心功能：实时红绿灯倒计时推演、车道级引导、路口覆盖率增强\n" +
-                "• 系统适配：Android 4.0+ (minSdk 14)，专为 1GB 内存优化\n" +
-                "• 大小：约 85.4 MB\n\n" +
-                "下载完成后将直接通过 Root 静默安装，确定开始下载吗？"
-            )
-            .setPositiveButton("开始下载") { _, _ ->
-                startAmapDownload()
+            .setTitle("选择高德地图车机版 (官方直链已验)")
+            .setItems(labels) { _, which ->
+                val selected = releases[which]
+                confirmDownloadAmapRelease(selected)
             }
             .setNegativeButton("取消", null)
             .show()
     }
 
-    private fun startAmapDownload() {
+    private fun confirmDownloadAmapRelease(release: Amap65Manager.AmapRelease) {
+        AlertDialog.Builder(activity)
+            .setTitle("下载安装 ${release.displayTitle}")
+            .setMessage(
+                "安装包信息：\n" +
+                "• 版本号：${release.versionName}\n" +
+                "• 文件名：${release.fileName}\n" +
+                "• 大小：约 ${release.sizeMbText}\n" +
+                "• 兼容：minSdk ${release.minSdk} (armeabi-v7a，兼容本机 API 17)\n" +
+                "• 说明：${release.description}\n\n" +
+                "下载完成后将通过 Root 静默安装（无 Root 会提示调起系统安装器），确定开始下载吗？"
+            )
+            .setPositiveButton("开始下载") { _, _ ->
+                startAmapDownload(release)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun startAmapDownload(release: Amap65Manager.AmapRelease) {
         progressBarAmap.visibility = View.VISIBLE
         progressBarAmap.progress = 0
         tvProgressAmap.visibility = View.VISIBLE
-        tvProgressAmap.text = "正在连接高德官方服务器..."
+        tvProgressAmap.text = "正在连接高德官方服务器 (${release.versionName})..."
         btnAmapDownload.isEnabled = false
         btnAmapScan.isEnabled = false
 
         Amap65Manager.downloadAndInstall(
             context = activity,
+            release = release,
             onProgress = { percent, bytesRead, total ->
                 progressBarAmap.progress = percent
                 val readMb = String.format(java.util.Locale.US, "%.1f", bytesRead / (1024f * 1024f))
@@ -378,7 +396,7 @@ class CarVoiceAndAmapPageBinder(
                         .show()
                 } else {
                     val targetDir = activity.externalCacheDir ?: activity.cacheDir
-                    val targetFile = File(targetDir, Amap65Manager.TARGET_APK_FILENAME)
+                    val targetFile = File(targetDir, release.fileName)
                     AlertDialog.Builder(activity)
                         .setTitle("Root 静默安装未成功")
                         .setMessage("$msg\n\n提示：当前固件可能未包含有效 Root 权限(uid=0)。\n是否立即调起系统原厂安装界面手动安装？")

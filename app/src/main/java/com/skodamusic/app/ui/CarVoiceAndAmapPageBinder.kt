@@ -18,6 +18,7 @@ import com.skodamusic.app.bridge.CarBridgeManager
 import com.skodamusic.app.bridge.CarVoiceDriverHelper
 import com.skodamusic.app.bridge.CarVoiceFeedbackManager
 import com.skodamusic.app.net.CarWifiAutoReconnectManager
+import com.skodamusic.app.system.RootShellHelper
 import java.io.File
 
 /**
@@ -54,6 +55,7 @@ class CarVoiceAndAmapPageBinder(
     private lateinit var btnAmapDownload: Button
     private lateinit var btnAmapScan: Button
     private lateinit var btnAmapLaunch: Button
+    private var btnAmapUninstall: Button? = null
 
     private val voiceListener: () -> Unit = {
         mainHandler.post { refreshVoiceSection() }
@@ -84,7 +86,8 @@ class CarVoiceAndAmapPageBinder(
         tvProgressAmap: TextView,
         btnAmapDownload: Button,
         btnAmapScan: Button,
-        btnAmapLaunch: Button
+        btnAmapLaunch: Button,
+        btnAmapUninstall: Button? = null
     ) {
         this.tvGateway = tvGateway
         this.tvChannelStatus = tvChannelStatus
@@ -109,6 +112,7 @@ class CarVoiceAndAmapPageBinder(
         this.btnAmapDownload = btnAmapDownload
         this.btnAmapScan = btnAmapScan
         this.btnAmapLaunch = btnAmapLaunch
+        this.btnAmapUninstall = btnAmapUninstall
 
         CarVoiceFeedbackManager.loadHistory(activity)
         initListeners()
@@ -204,6 +208,10 @@ class CarVoiceAndAmapPageBinder(
             } else {
                 Toast.makeText(activity, "高德车机版尚未安装，请点击下载或扫描安装", Toast.LENGTH_LONG).show()
             }
+        }
+
+        btnAmapUninstall?.setOnClickListener {
+            promptUninstallAmap()
         }
 
         switchWifiAutoReconnect?.isChecked = CarWifiAutoReconnectManager.isAutoReconnectEnabled(activity)
@@ -317,13 +325,62 @@ class CarVoiceAndAmapPageBinder(
             tvAmapStatus.text = "当前状态: 已安装 v$installedVersion"
             tvAmapStatus.setTextColor(Color.parseColor("#00D26A"))
             btnAmapLaunch.visibility = View.VISIBLE
+            btnAmapUninstall?.visibility = View.VISIBLE
             btnAmapDownload.text = "切换/重装版本 (6.5~8.1)"
         } else {
             tvAmapStatus.text = "当前状态: 未安装 (推荐 6.6.0 / 7.1.0 正式版)"
             tvAmapStatus.setTextColor(Color.parseColor("#FFAB00"))
             btnAmapLaunch.visibility = View.GONE
+            btnAmapUninstall?.visibility = View.GONE
             btnAmapDownload.text = "选择版本下载 (6.5~8.1)"
         }
+    }
+
+    private fun promptUninstallAmap() {
+        val ver = Amap65Manager.getInstalledVersion(activity) ?: "当前版本"
+        AlertDialog.Builder(activity)
+            .setTitle("卸载高德地图车机版")
+            .setMessage(
+                "当前已安装：v$ver\n\n" +
+                "将优先通过 Root 卸载（若存在原厂 /system/app/Auto_V*.apk 会一并冻结），" +
+                "无 Root 时将引导调起系统卸载界面。\n\n" +
+                "注意：卸载会清除旧版高德数据，之后即可无障碍安装任意低版本或不同签名版本。\n确定卸载吗？"
+            )
+            .setPositiveButton("确认卸载") { _, _ ->
+                setAmapButtonsEnabled(false)
+                Toast.makeText(activity, "正在卸载高德车机版，请稍候…", Toast.LENGTH_SHORT).show()
+                Thread {
+                    val (ok, msg) = Amap65Manager.uninstallViaRoot()
+                    mainHandler.post {
+                        setAmapButtonsEnabled(true)
+                        refreshAmapSection()
+                        if (ok) {
+                            AlertDialog.Builder(activity)
+                                .setTitle("高德卸载成功")
+                                .setMessage("$msg\n\n现在可以点击“选择版本下载”重新安装任意版本。")
+                                .setPositiveButton("确定", null)
+                                .show()
+                        } else {
+                            AlertDialog.Builder(activity)
+                                .setTitle("Root 卸载未成功")
+                                .setMessage("$msg\n\n是否调起系统卸载界面手动卸载？")
+                                .setPositiveButton("调起系统卸载") { _, _ ->
+                                    Amap65Manager.uninstallViaSystemIntent(activity)
+                                }
+                                .setNegativeButton("取消", null)
+                                .show()
+                        }
+                    }
+                }.start()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun setAmapButtonsEnabled(enabled: Boolean) {
+        btnAmapDownload.isEnabled = enabled
+        btnAmapScan.isEnabled = enabled
+        btnAmapUninstall?.isEnabled = enabled
     }
 
     private fun promptDownloadAmap() {
@@ -368,6 +425,7 @@ class CarVoiceAndAmapPageBinder(
         tvProgressAmap.text = "正在连接高德官方服务器 (${release.versionName})..."
         btnAmapDownload.isEnabled = false
         btnAmapScan.isEnabled = false
+        btnAmapUninstall?.isEnabled = false
 
         Amap65Manager.downloadAndInstall(
             context = activity,
@@ -378,40 +436,105 @@ class CarVoiceAndAmapPageBinder(
                 val totalMb = String.format(java.util.Locale.US, "%.1f", total / (1024f * 1024f))
                 tvProgressAmap.text = "下载中: $percent% ($readMb MB / $totalMb MB)"
             },
-            onComplete = { success, msg ->
+            onComplete = { result, apkFile ->
                 progressBarAmap.visibility = View.GONE
                 tvProgressAmap.visibility = View.GONE
-                btnAmapDownload.isEnabled = true
-                btnAmapScan.isEnabled = true
+                setAmapButtonsEnabled(true)
 
                 refreshAmapSection()
 
-                if (success) {
+                if (result.success) {
                     AlertDialog.Builder(activity)
                         .setTitle("高德地图车机版安装成功！")
-                        .setMessage(msg)
+                        .setMessage(result.message)
                         .setPositiveButton("立即启动") { _, _ ->
                             Amap65Manager.launchAmap(activity)
                         }
                         .show()
                 } else {
                     val targetDir = activity.externalCacheDir ?: activity.cacheDir
-                    val targetFile = File(targetDir, release.fileName)
-                    AlertDialog.Builder(activity)
-                        .setTitle("Root 静默安装未成功")
-                        .setMessage("$msg\n\n提示：当前固件可能未包含有效 Root 权限(uid=0)。\n是否立即调起系统原厂安装界面手动安装？")
-                        .setPositiveButton("调起系统安装器") { _, _ ->
-                            if (targetFile.exists()) {
-                                Amap65Manager.installViaSystemPackageInstaller(activity, targetFile)
-                            } else {
-                                Toast.makeText(activity, "安装包不存在", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                        .setNegativeButton("取消", null)
-                        .show()
+                    val targetFile = apkFile ?: File(targetDir, release.fileName)
+                    showAmapInstallFailureDialog(result, targetFile)
                 }
             }
         )
+    }
+
+    private fun showAmapInstallFailureDialog(
+        result: RootShellHelper.ApkInstallResult,
+        targetFile: File
+    ) {
+        val title = when (result.failureKind) {
+            RootShellHelper.ApkInstallFailureKind.VERSION_DOWNGRADE -> "降级安装被系统拦截"
+            RootShellHelper.ApkInstallFailureKind.SIGNATURE_MISMATCH -> "签名不一致无法覆盖"
+            RootShellHelper.ApkInstallFailureKind.NO_ROOT -> "未检测到 Root 权限"
+            RootShellHelper.ApkInstallFailureKind.INSUFFICIENT_STORAGE -> "存储空间不足"
+            RootShellHelper.ApkInstallFailureKind.PARSE_FAILED -> "安装包解析失败"
+            else -> "安装未成功"
+        }
+        val needsUninstall = result.failureKind == RootShellHelper.ApkInstallFailureKind.VERSION_DOWNGRADE ||
+            result.failureKind == RootShellHelper.ApkInstallFailureKind.SIGNATURE_MISMATCH
+
+        val builder = AlertDialog.Builder(activity)
+            .setTitle(title)
+            .setMessage(result.message)
+            .setNegativeButton("取消", null)
+
+        if (needsUninstall && targetFile.exists()) {
+            builder.setPositiveButton("卸载旧版并安装") { _, _ ->
+                setAmapButtonsEnabled(false)
+                Toast.makeText(activity, "正在卸载旧版并安装新版，请稍候…", Toast.LENGTH_LONG).show()
+                Thread {
+                    val retryRes = Amap65Manager.uninstallAndReinstallViaRoot(targetFile)
+                    mainHandler.post {
+                        setAmapButtonsEnabled(true)
+                        refreshAmapSection()
+                        if (retryRes.success) {
+                            AlertDialog.Builder(activity)
+                                .setTitle("高德地图车机版安装成功！")
+                                .setMessage(retryRes.message)
+                                .setPositiveButton("立即启动") { _, _ ->
+                                    Amap65Manager.launchAmap(activity)
+                                }
+                                .show()
+                        } else {
+                            AlertDialog.Builder(activity)
+                                .setTitle("卸载重装仍未成功")
+                                .setMessage("${retryRes.message}\n\n可先调起系统卸载界面清理旧版，再重新安装。")
+                                .setPositiveButton("调起系统卸载") { _, _ ->
+                                    Amap65Manager.uninstallViaSystemIntent(activity)
+                                }
+                                .setNeutralButton("调起系统安装器") { _, _ ->
+                                    if (targetFile.exists()) {
+                                        Amap65Manager.installViaSystemPackageInstaller(activity, targetFile)
+                                    }
+                                }
+                                .setNegativeButton("取消", null)
+                                .show()
+                        }
+                    }
+                }.start()
+            }
+            builder.setNeutralButton("调起系统安装器") { _, _ ->
+                if (targetFile.exists()) {
+                    Amap65Manager.installViaSystemPackageInstaller(activity, targetFile)
+                }
+            }
+        } else {
+            builder.setPositiveButton("调起系统安装器") { _, _ ->
+                if (targetFile.exists()) {
+                    Amap65Manager.installViaSystemPackageInstaller(activity, targetFile)
+                } else {
+                    Toast.makeText(activity, "安装包不存在", Toast.LENGTH_SHORT).show()
+                }
+            }
+            if (Amap65Manager.isInstalled(activity)) {
+                builder.setNeutralButton("卸载旧版") { _, _ ->
+                    promptUninstallAmap()
+                }
+            }
+        }
+        builder.show()
     }
 
     private fun scanLocalAmap() {
@@ -423,30 +546,27 @@ class CarVoiceAndAmapPageBinder(
                 .setMessage(
                     "路径：${localApk.absolutePath}\n" +
                     "大小：$sizeMb MB\n\n" +
-                    "是否立即使用 Root 权限静默安装？"
+                    "是否立即使用 Root 权限静默安装（支持自动尝试 -r -d 降级）？"
                 )
                 .setPositiveButton("立即安装") { _, _ ->
-                    btnAmapScan.isEnabled = false
+                    setAmapButtonsEnabled(false)
                     Toast.makeText(activity, "正在静默安装，请稍候...", Toast.LENGTH_SHORT).show()
-                    val (success, msg) = Amap65Manager.installSilentViaRoot(localApk)
-                    btnAmapScan.isEnabled = true
-                    refreshAmapSection()
-                    if (success) {
-                        AlertDialog.Builder(activity)
-                            .setTitle("安装成功")
-                            .setMessage(msg)
-                            .setPositiveButton("启动") { _, _ -> Amap65Manager.launchAmap(activity) }
-                            .show()
-                    } else {
-                        AlertDialog.Builder(activity)
-                            .setTitle("Root 静默安装未成功")
-                            .setMessage("$msg\n\n提示：Root 提权未返回成功，是否立即调起系统原厂安装器进行安装？")
-                            .setPositiveButton("调起系统安装器") { _, _ ->
-                                Amap65Manager.installViaSystemPackageInstaller(activity, localApk)
+                    Thread {
+                        val result = Amap65Manager.installSilentViaRootDetailed(localApk)
+                        mainHandler.post {
+                            setAmapButtonsEnabled(true)
+                            refreshAmapSection()
+                            if (result.success) {
+                                AlertDialog.Builder(activity)
+                                    .setTitle("安装成功")
+                                    .setMessage(result.message)
+                                    .setPositiveButton("启动") { _, _ -> Amap65Manager.launchAmap(activity) }
+                                    .show()
+                            } else {
+                                showAmapInstallFailureDialog(result, localApk)
                             }
-                            .setNegativeButton("取消", null)
-                            .show()
-                    }
+                        }
+                    }.start()
                 }
                 .setNegativeButton("取消", null)
                 .show()

@@ -198,10 +198,34 @@ object Amap65Manager {
     }
 
     /**
-     * Executes root silent install via RootShellHelper (copies to /data/local/tmp to avoid permission denial).
+     * Executes root silent install via RootShellHelper (supports `-r -d` downgrade + precise errors).
      */
     fun installSilentViaRoot(apkFile: File): Pair<Boolean, String> {
-        return RootShellHelper.installApkViaRoot(apkFile)
+        val res = installSilentViaRootDetailed(apkFile)
+        return res.success to res.message
+    }
+
+    fun installSilentViaRootDetailed(apkFile: File): RootShellHelper.ApkInstallResult {
+        return RootShellHelper.installApkViaRootDetailed(apkFile, allowDowngrade = true)
+    }
+
+    fun uninstallAndReinstallViaRoot(apkFile: File): RootShellHelper.ApkInstallResult {
+        return RootShellHelper.uninstallAndInstallApkViaRoot(
+            apkFile = apkFile,
+            packageName = PACKAGE_NAME,
+            systemApkPrefix = "Auto_V"
+        )
+    }
+
+    fun uninstallViaRoot(): Pair<Boolean, String> {
+        return RootShellHelper.uninstallPackageViaRoot(
+            packageName = PACKAGE_NAME,
+            systemApkPrefix = "Auto_V"
+        )
+    }
+
+    fun uninstallViaSystemIntent(context: Context): Boolean {
+        return RootShellHelper.uninstallViaSystemIntent(context, PACKAGE_NAME)
     }
 
     /**
@@ -218,7 +242,7 @@ object Amap65Manager {
         context: Context,
         release: AmapRelease = AVAILABLE_RELEASES[1],
         onProgress: (percent: Int, bytesRead: Long, totalBytes: Long) -> Unit,
-        onComplete: (success: Boolean, message: String) -> Unit
+        onComplete: (result: RootShellHelper.ApkInstallResult, apkFile: File?) -> Unit
     ) {
         val targetDir = context.externalCacheDir ?: context.cacheDir
         val targetFile = File(targetDir, release.fileName)
@@ -230,8 +254,8 @@ object Amap65Manager {
                 mainHandler.post {
                     onProgress(100, release.sizeBytes, release.sizeBytes)
                 }
-                val (ok, msg) = installSilentViaRoot(targetFile)
-                mainHandler.post { onComplete(ok, msg) }
+                val res = installSilentViaRootDetailed(targetFile)
+                mainHandler.post { onComplete(res, targetFile) }
                 return@execute
             }
 
@@ -249,7 +273,14 @@ object Amap65Manager {
                 val response = okHttpClient.newCall(request).execute()
                 if (!response.isSuccessful) {
                     mainHandler.post {
-                        onComplete(false, "官方服务器连接失败 (${release.versionName}): HTTP ${response.code()}")
+                        onComplete(
+                            RootShellHelper.ApkInstallResult(
+                                success = false,
+                                message = "官方服务器连接失败 (${release.versionName}): HTTP ${response.code()}",
+                                failureKind = RootShellHelper.ApkInstallFailureKind.OTHER
+                            ),
+                            null
+                        )
                     }
                     return@execute
                 }
@@ -287,17 +318,31 @@ object Amap65Manager {
                     mainHandler.post {
                         onProgress(100, targetFile.length(), targetFile.length())
                     }
-                    val (ok, msg) = installSilentViaRoot(targetFile)
-                    mainHandler.post { onComplete(ok, msg) }
+                    val res = installSilentViaRootDetailed(targetFile)
+                    mainHandler.post { onComplete(res, targetFile) }
                 } else {
                     mainHandler.post {
-                        onComplete(false, "临时安装包重命名失败")
+                        onComplete(
+                            RootShellHelper.ApkInstallResult(
+                                success = false,
+                                message = "临时安装包重命名失败",
+                                failureKind = RootShellHelper.ApkInstallFailureKind.OTHER
+                            ),
+                            null
+                        )
                     }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Download error: ${e.message}", e)
                 mainHandler.post {
-                    onComplete(false, "下载失败: ${e.javaClass.simpleName}: ${e.message}")
+                    onComplete(
+                        RootShellHelper.ApkInstallResult(
+                            success = false,
+                            message = "下载失败: ${e.javaClass.simpleName}: ${e.message}",
+                            failureKind = RootShellHelper.ApkInstallFailureKind.OTHER
+                        ),
+                        null
+                    )
                 }
             }
         }

@@ -1903,6 +1903,17 @@
                                 android:textColor="@color/text_primary"
                                 android:textSize="14sp" />
                         </LinearLayout>
+
+                        <Button
+                            android:id="@+id/btn_amap65_uninstall"
+                            android:layout_width="match_parent"
+                            android:layout_height="40dp"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/button_secondary"
+                            android:text="卸载当前高德车机版（降级/签名冲突兜底）"
+                            android:textColor="#FF8A80"
+                            android:textSize="13sp"
+                            android:visibility="gone" />
                     </LinearLayout>
 
                     <Button

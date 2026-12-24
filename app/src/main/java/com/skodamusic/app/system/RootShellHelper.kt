@@ -163,22 +163,74 @@ object RootShellHelper {
         )
     }
 
+    enum class ApkInstallFailureKind {
+        NONE,
+        FILE_MISSING,
+        NO_ROOT,
+        VERSION_DOWNGRADE,
+        SIGNATURE_MISMATCH,
+        INSUFFICIENT_STORAGE,
+        PARSE_FAILED,
+        OTHER
+    }
+
+    data class ApkInstallResult(
+        val success: Boolean,
+        val message: String,
+        val failureKind: ApkInstallFailureKind = ApkInstallFailureKind.NONE,
+        val rawOutput: String = ""
+    )
+
+    private fun classifyPmInstallFailure(output: String): ApkInstallFailureKind {
+        val upper = output.uppercase()
+        return when {
+            upper.contains("VERSION_DOWNGRADE") -> ApkInstallFailureKind.VERSION_DOWNGRADE
+            upper.contains("UPDATE_INCOMPATIBLE") ||
+                upper.contains("INCONSISTENT_CERTIFICATES") ||
+                upper.contains("SIGNATURE") -> ApkInstallFailureKind.SIGNATURE_MISMATCH
+            upper.contains("INSUFFICIENT_STORAGE") ||
+                upper.contains("NO SPACE") -> ApkInstallFailureKind.INSUFFICIENT_STORAGE
+            upper.contains("PARSE_FAILED") ||
+                upper.contains("INVALID_APK") -> ApkInstallFailureKind.PARSE_FAILED
+            else -> ApkInstallFailureKind.OTHER
+        }
+    }
+
     /**
      * Installs an APK silently via Root with full UID 1000 / PM access bypass.
-     * Copies the APK to /data/local/tmp/silent_install_temp.apk, sets 777, and runs pm install.
+     * Copies the APK to /data/local/tmp/silent_install_temp.apk, sets 777, and tries
+     * `pm install -r -d` (downgrade-allowed) first, falling back to `pm install -r` if the
+     * head-unit `pm` binary does not recognize `-d`.
      *
      * When [restartComponent] is provided (for self-update), spawns a detached root shell script
      * so `am start` executes even after `pm install -r` SIGKILLs the current app process.
      */
     fun installApkViaRoot(apkFile: File, restartComponent: String? = null): Pair<Boolean, String> {
+        val res = installApkViaRootDetailed(apkFile, restartComponent)
+        return res.success to res.message
+    }
+
+    fun installApkViaRootDetailed(
+        apkFile: File,
+        restartComponent: String? = null,
+        allowDowngrade: Boolean = true
+    ): ApkInstallResult {
         if (!apkFile.exists()) {
-            return false to "安装包文件不存在: ${apkFile.absolutePath}"
+            return ApkInstallResult(
+                success = false,
+                message = "安装包文件不存在: ${apkFile.absolutePath}",
+                failureKind = ApkInstallFailureKind.FILE_MISSING
+            )
+        }
+        if (!isRootAvailable()) {
+            return ApkInstallResult(
+                success = false,
+                message = "未检测到有效 Root 权限 (uid=0)",
+                failureKind = ApkInstallFailureKind.NO_ROOT
+            )
         }
         val tmpPath = "/data/local/tmp/silent_install_temp.apk"
         if (!restartComponent.isNullOrBlank()) {
-            if (!isRootAvailable()) {
-                return false to "未检测到 Root 权限 (uid=0)"
-            }
             val scriptPath = "/data/local/tmp/skoda_self_update.sh"
             val dollar = "$"
             val script = buildString {
@@ -186,7 +238,12 @@ object RootShellHelper {
                 append("settings put secure install_non_market_apps 1\n")
                 append("cat \"${apkFile.absolutePath}\" > \"$tmpPath\"\n")
                 append("chmod 777 \"$tmpPath\"\n")
-                append("OUT=${dollar}(pm install -r \"$tmpPath\" 2>&1)\n")
+                if (allowDowngrade) {
+                    append("OUT=${dollar}(pm install -r -d \"$tmpPath\" 2>&1)\n")
+                    append("case \"${dollar}OUT\" in *unknown*option*|*Unknown*option*|*Invalid*option*) OUT=${dollar}(pm install -r \"$tmpPath\" 2>&1) ;; esac\n")
+                } else {
+                    append("OUT=${dollar}(pm install -r \"$tmpPath\" 2>&1)\n")
+                }
                 append("rm -f \"$tmpPath\"\n")
                 append("echo \"${dollar}OUT\" > /data/local/tmp/skoda_self_update.log\n")
                 append("sleep 1\n")
@@ -200,25 +257,182 @@ object RootShellHelper {
             )
             val result = runCommands(writeAndRun, 15000L)
             return if (result.isSuccess) {
-                true to "已启动独立 Root 静默更新进程，安装完成后将自动重启应用"
+                ApkInstallResult(
+                    success = true,
+                    message = "已启动独立 Root 静默更新进程，安装完成后将自动重启应用"
+                )
             } else {
-                false to "启动静默更新脚本失败 (退出码 ${result.exitCode}): ${result.stderr.ifBlank { result.stdout }}"
+                ApkInstallResult(
+                    success = false,
+                    message = "启动静默更新脚本失败 (退出码 ${result.exitCode}): ${result.stderr.ifBlank { result.stdout }}",
+                    failureKind = ApkInstallFailureKind.OTHER,
+                    rawOutput = "${result.stdout} ${result.stderr}".trim()
+                )
             }
         }
-        val commands = listOf(
-            "settings put secure install_non_market_apps 1",
-            "cat \"${apkFile.absolutePath}\" > \"$tmpPath\"",
-            "chmod 777 \"$tmpPath\"",
-            "pm install -r \"$tmpPath\"",
-            "rm -f \"$tmpPath\""
+
+        val prepareResult = runCommands(
+            listOf(
+                "settings put secure install_non_market_apps 1",
+                "cat \"${apkFile.absolutePath}\" > \"$tmpPath\"",
+                "chmod 777 \"$tmpPath\""
+            ),
+            45000L
         )
-        val result = runCommands(commands, 60000L)
-        val combined = "${result.stdout} ${result.stderr}".trim()
-        val ok = result.exitCode == 0 && combined.contains("Success", ignoreCase = true)
-        return if (ok) {
-            true to "安装成功！"
+        if (!prepareResult.isSuccess) {
+            return ApkInstallResult(
+                success = false,
+                message = "拷贝安装包到 /data/local/tmp 失败 (退出码 ${prepareResult.exitCode}): ${prepareResult.stderr.ifBlank { prepareResult.stdout }}",
+                failureKind = ApkInstallFailureKind.OTHER,
+                rawOutput = "${prepareResult.stdout} ${prepareResult.stderr}".trim()
+            )
+        }
+
+        var pmResult = runCommand(
+            if (allowDowngrade) "pm install -r -d \"$tmpPath\"" else "pm install -r \"$tmpPath\"",
+            90000L
+        )
+        var combined = "${pmResult.stdout} ${pmResult.stderr}".trim()
+        val unsupportedDowngradeFlag = allowDowngrade &&
+            !combined.contains("Success", ignoreCase = true) &&
+            (combined.contains("unknown option", ignoreCase = true) ||
+                combined.contains("invalid option", ignoreCase = true) ||
+                combined.contains("Error: unknown", ignoreCase = true) ||
+                combined.contains("usage: pm", ignoreCase = true))
+        if (unsupportedDowngradeFlag) {
+            Log.w(TAG, "pm does not support -d on this ROM, retrying with pm install -r")
+            pmResult = runCommand("pm install -r \"$tmpPath\"", 90000L)
+            combined = "${pmResult.stdout} ${pmResult.stderr}".trim()
+        }
+
+        runCommand("rm -f \"$tmpPath\"", 5000L)
+
+        if (pmResult.exitCode == 0 && combined.contains("Success", ignoreCase = true)) {
+            return ApkInstallResult(
+                success = true,
+                message = if (allowDowngrade && !unsupportedDowngradeFlag) {
+                    "安装成功（已支持保留数据覆盖/降级安装）！"
+                } else {
+                    "安装成功！"
+                },
+                rawOutput = combined
+            )
+        }
+
+        val kind = classifyPmInstallFailure(combined)
+        val friendlyReason = when (kind) {
+            ApkInstallFailureKind.VERSION_DOWNGRADE ->
+                "当前车机已安装更高版本（且本机 pm 不支持 -d 直接降级），需先卸载旧版后再安装。\n原始信息: $combined"
+            ApkInstallFailureKind.SIGNATURE_MISMATCH ->
+                "新旧安装包签名不一致，无法直接覆盖，需先卸载旧版后再安装。\n原始信息: $combined"
+            ApkInstallFailureKind.INSUFFICIENT_STORAGE ->
+                "车机存储空间不足，请清理缓存后重试。\n原始信息: $combined"
+            ApkInstallFailureKind.PARSE_FAILED ->
+                "安装包解析失败或文件损坏，请重新下载。\n原始信息: $combined"
+            else ->
+                "Root pm install 退出码 ${pmResult.exitCode}: $combined"
+        }
+        return ApkInstallResult(
+            success = false,
+            message = friendlyReason,
+            failureKind = kind,
+            rawOutput = combined
+        )
+    }
+
+    /**
+     * Uninstalls a package via Root. For packages that also exist as pre-installed `/system/app`
+     * APKs (e.g. factory Amap), only the `/data/app` update is removed by `pm uninstall`;
+     * optionally freezes matching system APK files when [systemApkPrefix] is given.
+     */
+    fun uninstallPackageViaRoot(packageName: String, systemApkPrefix: String? = null): Pair<Boolean, String> {
+        if (!isRootAvailable()) {
+            return false to "未检测到有效 Root 权限 (uid=0)"
+        }
+        val stopAndUninstall = runCommands(
+            listOf(
+                "am force-stop \"$packageName\"",
+                "pm uninstall \"$packageName\""
+            ),
+            45000L
+        )
+        val combined = "${stopAndUninstall.stdout} ${stopAndUninstall.stderr}".trim()
+        val uninstalledOk = stopAndUninstall.exitCode == 0 && combined.contains("Success", ignoreCase = true)
+
+        val logs = mutableListOf<String>()
+        if (uninstalledOk) {
+            logs.add("已通过 Root 卸载 $packageName")
         } else {
-            false to "Root pm install 退出码 ${result.exitCode}: $combined"
+            logs.add("pm uninstall 返回: ${combined.ifBlank { "退出码 ${stopAndUninstall.exitCode}" }}")
+        }
+
+        // Handle factory pre-installed APK in /system/app if requested (e.g., Auto_V2.7.8*.apk)
+        if (!systemApkPrefix.isNullOrBlank()) {
+            val sysDir = File("/system/app")
+            val matches = sysDir.listFiles { f ->
+                f.isFile && f.name.startsWith(systemApkPrefix, ignoreCase = true) &&
+                    f.name.endsWith(".apk", ignoreCase = true)
+            }?.toList().orEmpty()
+            if (matches.isNotEmpty()) {
+                val cmds = mutableListOf("mount -o remount,rw /system")
+                for (apk in matches) {
+                    cmds.add("mv \"${apk.absolutePath}\" \"${apk.absolutePath}.disabled\"")
+                }
+                cmds.add("mount -o remount,ro /system")
+                runCommands(cmds, 20000L)
+                logs.add("已冻结原厂系统包: ${matches.joinToString { it.name }}")
+                if (!uninstalledOk) {
+                    // Retry removing data update after freezing system copy
+                    val retry = runCommand("pm uninstall \"$packageName\"", 30000L)
+                    val retryOut = "${retry.stdout} ${retry.stderr}".trim()
+                    if (retry.exitCode == 0 && retryOut.contains("Success", ignoreCase = true)) {
+                        return true to (logs + "重试卸载更新包成功").joinToString("；")
+                    }
+                }
+            }
+        }
+
+        return uninstalledOk to logs.joinToString("；")
+    }
+
+    /**
+     * Uninstalls an existing conflicting package via Root and immediately installs [apkFile].
+     */
+    fun uninstallAndInstallApkViaRoot(
+        apkFile: File,
+        packageName: String,
+        systemApkPrefix: String? = null
+    ): ApkInstallResult {
+        if (!apkFile.exists()) {
+            return ApkInstallResult(
+                success = false,
+                message = "安装包文件不存在: ${apkFile.absolutePath}",
+                failureKind = ApkInstallFailureKind.FILE_MISSING
+            )
+        }
+        val (unOk, unMsg) = uninstallPackageViaRoot(packageName, systemApkPrefix)
+        Log.i(TAG, "uninstallAndInstall step1 uninstall=$unOk msg=$unMsg")
+        val installRes = installApkViaRootDetailed(apkFile, allowDowngrade = true)
+        return if (installRes.success) {
+            installRes.copy(message = "已卸载旧版并成功安装新版！\n（$unMsg）")
+        } else {
+            installRes.copy(message = "卸载阶段：$unMsg\n安装阶段：${installRes.message}")
+        }
+    }
+
+    /**
+     * Fallback: Launches Android system uninstall dialog for [packageName].
+     */
+    fun uninstallViaSystemIntent(context: Context, packageName: String): Boolean {
+        return try {
+            val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to launch system uninstall dialog: ${e.message}", e)
+            false
         }
     }
 

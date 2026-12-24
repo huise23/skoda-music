@@ -611,7 +611,8 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
             tvProgressAmap = findViewById(R.id.amap65_progress_text),
             btnAmapDownload = findViewById(R.id.btn_amap65_download_install),
             btnAmapScan = findViewById(R.id.btn_amap65_scan_local),
-            btnAmapLaunch = findViewById(R.id.btn_amap65_launch)
+            btnAmapLaunch = findViewById(R.id.btn_amap65_launch),
+            btnAmapUninstall = findViewById(R.id.btn_amap65_uninstall)
         )
         navHomeButton = findViewById(R.id.nav_home)
         navKugouDailyButton = findViewById(R.id.nav_kugou_daily)

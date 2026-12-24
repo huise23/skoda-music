@@ -38,7 +38,7 @@ object RootShellHelper {
         return runCommands(listOf(cmd), timeoutMs)
     }
 
-    fun runCommands(commands: List<String>, timeoutMs: Long = 45000L): CommandResult {
+    fun runCommands(commands: List<String>, timeoutMs: Long = 45000L, destroyOnExit: Boolean = true): CommandResult {
         var proc: Process? = null
         try {
             proc = Runtime.getRuntime().exec("su")
@@ -90,7 +90,9 @@ object RootShellHelper {
             Log.e(TAG, "Root execution failed: ${e.message}", e)
             return CommandResult(-1, "", e.message ?: "su execution exception")
         } finally {
-            proc?.destroy()
+            if (destroyOnExit) {
+                proc?.destroy()
+            }
         }
     }
 
@@ -210,6 +212,17 @@ object RootShellHelper {
         return res.success to res.message
     }
 
+    private fun looksLikeNoRootFailure(exitCode: Int, output: String): Boolean {
+        if (exitCode == -1) return true
+        val lower = output.lowercase()
+        return lower.contains("su: not found") ||
+            lower.contains("su: permission denied") ||
+            lower.contains("cannot run program \"su\"") ||
+            lower.contains("permission denied") && lower.contains("su") ||
+            lower.contains("error=2,") ||
+            lower.contains("error=13,")
+    }
+
     fun installApkViaRootDetailed(
         apkFile: File,
         restartComponent: String? = null,
@@ -222,70 +235,66 @@ object RootShellHelper {
                 failureKind = ApkInstallFailureKind.FILE_MISSING
             )
         }
-        if (!isRootAvailable()) {
-            return ApkInstallResult(
-                success = false,
-                message = "未检测到有效 Root 权限 (uid=0)",
-                failureKind = ApkInstallFailureKind.NO_ROOT
-            )
-        }
         val tmpPath = "/data/local/tmp/silent_install_temp.apk"
-        if (!restartComponent.isNullOrBlank()) {
-            val scriptPath = "/data/local/tmp/skoda_self_update.sh"
-            val dollar = "$"
-            val script = buildString {
-                append("#!/system/bin/sh\n")
-                append("settings put secure install_non_market_apps 1\n")
-                append("cat \"${apkFile.absolutePath}\" > \"$tmpPath\"\n")
-                append("chmod 777 \"$tmpPath\"\n")
-                if (allowDowngrade) {
-                    append("OUT=${dollar}(pm install -r -d \"$tmpPath\" 2>&1)\n")
-                    append("case \"${dollar}OUT\" in *unknown*option*|*Unknown*option*|*Invalid*option*) OUT=${dollar}(pm install -r \"$tmpPath\" 2>&1) ;; esac\n")
-                } else {
-                    append("OUT=${dollar}(pm install -r \"$tmpPath\" 2>&1)\n")
-                }
-                append("rm -f \"$tmpPath\"\n")
-                append("echo \"${dollar}OUT\" > /data/local/tmp/skoda_self_update.log\n")
-                append("sleep 1\n")
-                append("case \"${dollar}OUT\" in *Success*) am start -n $restartComponent ;; esac\n")
-                append("rm -f \"$scriptPath\"\n")
-            }
-            val writeAndRun = listOf(
-                "cat <<'SKODA_EOF' > \"$scriptPath\"\n${script}SKODA_EOF",
-                "chmod 755 \"$scriptPath\"",
-                "(trap '' HUP; sh \"$scriptPath\" </dev/null >/dev/null 2>&1) &"
-            )
-            val result = runCommands(writeAndRun, 15000L)
-            return if (result.isSuccess) {
-                ApkInstallResult(
-                    success = true,
-                    message = "已启动独立 Root 静默更新进程，安装完成后将自动重启应用"
-                )
-            } else {
-                ApkInstallResult(
-                    success = false,
-                    message = "启动静默更新脚本失败 (退出码 ${result.exitCode}): ${result.stderr.ifBlank { result.stdout }}",
-                    failureKind = ApkInstallFailureKind.OTHER,
-                    rawOutput = "${result.stdout} ${result.stderr}".trim()
-                )
-            }
-        }
-
+        // Do NOT gate on `isRootAvailable()` (`id` output/exit varies across OEM car `su` binaries).
+        // Execute the real prepare step via `su` directly and inspect its actual output.
         val prepareResult = runCommands(
             listOf(
                 "settings put secure install_non_market_apps 1",
                 "cat \"${apkFile.absolutePath}\" > \"$tmpPath\"",
-                "chmod 777 \"$tmpPath\""
+                "chmod 777 \"$tmpPath\"",
+                "[ -s \"$tmpPath\" ] && echo SKODA_COPY_OK"
             ),
             45000L
         )
-        if (!prepareResult.isSuccess) {
+        val prepareOut = "${prepareResult.stdout} ${prepareResult.stderr}".trim()
+        val copyVerified = prepareOut.contains("SKODA_COPY_OK")
+        if (!prepareResult.isSuccess || !copyVerified) {
+            val isNoRoot = looksLikeNoRootFailure(prepareResult.exitCode, prepareOut)
             return ApkInstallResult(
                 success = false,
-                message = "拷贝安装包到 /data/local/tmp 失败 (退出码 ${prepareResult.exitCode}): ${prepareResult.stderr.ifBlank { prepareResult.stdout }}",
-                failureKind = ApkInstallFailureKind.OTHER,
-                rawOutput = "${prepareResult.stdout} ${prepareResult.stderr}".trim()
+                message = if (isNoRoot) {
+                    "未检测到有效 Root 权限 (退出码 ${prepareResult.exitCode}): $prepareOut"
+                } else {
+                    "拷贝安装包到 /data/local/tmp 失败 (退出码 ${prepareResult.exitCode}): $prepareOut"
+                },
+                failureKind = if (isNoRoot) ApkInstallFailureKind.NO_ROOT else ApkInstallFailureKind.OTHER,
+                rawOutput = prepareOut
             )
+        }
+
+        // For self-update, run pm install + am start in a tiny pure-POSIX script (no heredoc / no trap)
+        // so `am start` still runs after `pm install -r` SIGKILLs the app process.
+        if (!restartComponent.isNullOrBlank()) {
+            val scriptPath = "/data/local/tmp/skoda_self_update.sh"
+            val dollar = "$"
+            val pmInstallCmd = if (allowDowngrade) {
+                "OUT=${dollar}(pm install -r -d \"$tmpPath\" 2>&1); case \"${dollar}OUT\" in *unknown*option*|*Unknown*option*|*Invalid*option*|*usage:*pm*) OUT=${dollar}(pm install -r \"$tmpPath\" 2>&1);; esac"
+            } else {
+                "OUT=${dollar}(pm install -r \"$tmpPath\" 2>&1)"
+            }
+            val scriptLines = listOf(
+                "rm -f \"$scriptPath\"",
+                "echo '#!/system/bin/sh' > \"$scriptPath\"",
+                "echo 'sleep 1' >> \"$scriptPath\"",
+                "echo '$pmInstallCmd' >> \"$scriptPath\"",
+                "echo 'rm -f \"$tmpPath\"' >> \"$scriptPath\"",
+                "echo 'echo \"${dollar}OUT\" > /data/local/tmp/skoda_self_update.log' >> \"$scriptPath\"",
+                "echo 'case \"${dollar}OUT\" in *Success*) sleep 1; am start -n $restartComponent ;; esac' >> \"$scriptPath\"",
+                "echo 'rm -f \"$scriptPath\"' >> \"$scriptPath\"",
+                "chmod 755 \"$scriptPath\"",
+                "sh \"$scriptPath\" </dev/null >/dev/null 2>&1 &",
+                "sleep 1"
+            )
+            val launchRes = runCommands(scriptLines, 15000L, destroyOnExit = false)
+            if (launchRes.isSuccess) {
+                return ApkInstallResult(
+                    success = true,
+                    message = "已启动 Root 静默更新，安装完成后将自动重启"
+                )
+            }
+            Log.w(TAG, "Detached self-update script launch failed (code=${launchRes.exitCode}), falling back to direct pm install")
+            // Fall through to direct synchronous pm install (MY_PACKAGE_REPLACED will relaunch).
         }
 
         var pmResult = runCommand(
@@ -346,9 +355,6 @@ object RootShellHelper {
      * optionally freezes matching system APK files when [systemApkPrefix] is given.
      */
     fun uninstallPackageViaRoot(packageName: String, systemApkPrefix: String? = null): Pair<Boolean, String> {
-        if (!isRootAvailable()) {
-            return false to "未检测到有效 Root 权限 (uid=0)"
-        }
         val stopAndUninstall = runCommands(
             listOf(
                 "am force-stop \"$packageName\"",

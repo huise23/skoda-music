@@ -267,9 +267,19 @@ class AppUpdateCoordinator(
                         latestReleaseInfo = null
                         checkUpdateButton.text = activity.getString(R.string.action_check_update)
                         val version = result.remoteVersionName.ifBlank { result.releaseTag.ifBlank { "unknown" } }
-                        updateStatusValue.text = activity.getString(R.string.update_status_installing, version)
-                        setFeedbackText(activity.getString(R.string.feedback_update_installing))
-                        showToast(R.string.toast_update_installing)
+                        if (result.silentInstalled) {
+                            updateStatusValue.text = "更新状态：Root 静默安装中（$version），完成后自动重启"
+                            setFeedbackText("动作反馈：已启动 Root 静默安装，完成后自动重启")
+                            android.widget.Toast.makeText(
+                                activity,
+                                "已启动 Root 静默安装，完成后自动重启",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        } else {
+                            updateStatusValue.text = activity.getString(R.string.update_status_installing, version)
+                            setFeedbackText(activity.getString(R.string.feedback_update_installing))
+                            showToast(R.string.toast_update_installing)
+                        }
                     }
                     AppUpdateManager.UpdateInstallStatus.DOWNLOAD_FAILED -> {
                         checkUpdateButton.text = activity.getString(R.string.action_install_update)
@@ -311,6 +321,7 @@ class AppUpdateCoordinator(
             "uri_kind" to result.uriKind,
             "mime_type" to result.mimeType,
             "installer_resolved" to result.installerResolved,
+            "silent_installed" to result.silentInstalled,
             "apk_readable" to result.apkReadable,
             "parent_readable" to result.parentReadable,
             "parent_executable" to result.parentExecutable,

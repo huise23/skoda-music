@@ -351,8 +351,11 @@ object RootShellHelper {
 
     /**
      * Uninstalls a package via Root. For packages that also exist as pre-installed `/system/app`
-     * APKs (e.g. factory Amap), only the `/data/app` update is removed by `pm uninstall`;
-     * optionally freezes matching system APK files when [systemApkPrefix] is given.
+     * APKs, only the `/data/app` update is removed by `pm uninstall`; optionally freezes matching
+     * system APK files when [systemApkPrefix] is given.
+     *
+     * Safety guard: NEVER freeze/disable factory Amap (`com.autonavi.amapauto` / `Auto_V*.apk`),
+     * because doing so breaks GPS signal on the Skoda head unit.
      */
     fun uninstallPackageViaRoot(packageName: String, systemApkPrefix: String? = null): Pair<Boolean, String> {
         val stopAndUninstall = runCommands(
@@ -372,8 +375,10 @@ object RootShellHelper {
             logs.add("pm uninstall 返回: ${combined.ifBlank { "退出码 ${stopAndUninstall.exitCode}" }}")
         }
 
-        // Handle factory pre-installed APK in /system/app if requested (e.g., Auto_V2.7.8*.apk)
-        if (!systemApkPrefix.isNullOrBlank()) {
+        // Never freeze factory system Amap APKs (breaks GPS signal on the head unit).
+        val isProtectedAmap = packageName == "com.autonavi.amapauto" ||
+            systemApkPrefix?.startsWith("Auto_V", ignoreCase = true) == true
+        if (!systemApkPrefix.isNullOrBlank() && !isProtectedAmap) {
             val sysDir = File("/system/app")
             val matches = sysDir.listFiles { f ->
                 f.isFile && f.name.startsWith(systemApkPrefix, ignoreCase = true) &&

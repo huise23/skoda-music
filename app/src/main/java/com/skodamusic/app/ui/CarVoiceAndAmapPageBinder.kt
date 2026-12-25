@@ -36,6 +36,7 @@ class CarVoiceAndAmapPageBinder(
     private lateinit var tvChannelStatus: TextView
     private lateinit var tvSpeechAdaptStatus: TextView
     private lateinit var btnRestoreSpeechAdapt: Button
+    private var btnDisableSpeechAdapt: Button? = null
     private lateinit var switchBeep: SwitchCompat
     private lateinit var switchToast: SwitchCompat
     private lateinit var btnFallbackPlayPause: Button
@@ -70,6 +71,7 @@ class CarVoiceAndAmapPageBinder(
         tvChannelStatus: TextView,
         tvSpeechAdaptStatus: TextView,
         btnRestoreSpeechAdapt: Button,
+        btnDisableSpeechAdapt: Button? = null,
         switchBeep: SwitchCompat,
         switchToast: SwitchCompat,
         btnFallbackPlayPause: Button,
@@ -93,6 +95,7 @@ class CarVoiceAndAmapPageBinder(
         this.tvChannelStatus = tvChannelStatus
         this.tvSpeechAdaptStatus = tvSpeechAdaptStatus
         this.btnRestoreSpeechAdapt = btnRestoreSpeechAdapt
+        this.btnDisableSpeechAdapt = btnDisableSpeechAdapt
         this.switchBeep = switchBeep
         this.switchToast = switchToast
         this.btnFallbackPlayPause = btnFallbackPlayPause
@@ -192,6 +195,31 @@ class CarVoiceAndAmapPageBinder(
                         .show()
                 }
             }.start()
+        }
+
+        btnDisableSpeechAdapt?.setOnClickListener {
+            AlertDialog.Builder(activity)
+                .setTitle("禁用 SpeechAdapt 按键驱动")
+                .setMessage("将停用 com.jsbd.vradapter 并将 /system/app/SpeechAdapt.apk 冻结为 .disabled。\n\n如禁用后发现方向盘语音键异常，可随时点击“一键解冻按键驱动”恢复。\n确定禁用吗？")
+                .setPositiveButton("确认禁用") { _, _ ->
+                    btnDisableSpeechAdapt?.isEnabled = false
+                    btnDisableSpeechAdapt?.text = "正在禁用..."
+                    Thread {
+                        val (ok, msg) = CarVoiceDriverHelper.disableDriver()
+                        mainHandler.post {
+                            btnDisableSpeechAdapt?.isEnabled = true
+                            btnDisableSpeechAdapt?.text = "禁用按键驱动"
+                            refreshSpeechAdaptStatus()
+                            AlertDialog.Builder(activity)
+                                .setTitle(if (ok) "驱动已禁用" else "禁用失败")
+                                .setMessage(msg)
+                                .setPositiveButton("确定", null)
+                                .show()
+                        }
+                    }.start()
+                }
+                .setNegativeButton("取消", null)
+                .show()
         }
 
         btnAmapDownload.setOnClickListener {
@@ -296,10 +324,12 @@ class CarVoiceAndAmapPageBinder(
             tvSpeechAdaptStatus.text = "按键驱动: 🟢 ${status.detail}"
             tvSpeechAdaptStatus.setTextColor(Color.parseColor("#00D26A"))
             btnRestoreSpeechAdapt.visibility = View.GONE
+            btnDisableSpeechAdapt?.visibility = View.VISIBLE
         } else {
             tvSpeechAdaptStatus.text = "按键驱动: 🔴 ${status.detail}"
             tvSpeechAdaptStatus.setTextColor(Color.parseColor("#FF5252"))
             btnRestoreSpeechAdapt.visibility = if (status.needsRestore) View.VISIBLE else View.GONE
+            btnDisableSpeechAdapt?.visibility = View.GONE
         }
     }
 
@@ -326,13 +356,13 @@ class CarVoiceAndAmapPageBinder(
             tvAmapStatus.setTextColor(Color.parseColor("#00D26A"))
             btnAmapLaunch.visibility = View.VISIBLE
             btnAmapUninstall?.visibility = View.VISIBLE
-            btnAmapDownload.text = "切换/重装版本 (6.5~8.1)"
+            btnAmapDownload.text = "切换/重装版本 (6.5~7.5)"
         } else {
-            tvAmapStatus.text = "当前状态: 未安装 (推荐 6.6.0 / 7.1.0 正式版)"
+            tvAmapStatus.text = "当前状态: 未安装 (首推 7.1.1 正式版)"
             tvAmapStatus.setTextColor(Color.parseColor("#FFAB00"))
             btnAmapLaunch.visibility = View.GONE
             btnAmapUninstall?.visibility = View.GONE
-            btnAmapDownload.text = "选择版本下载 (6.5~8.1)"
+            btnAmapDownload.text = "选择版本下载 (6.5~7.5)"
         }
     }
 
@@ -342,9 +372,9 @@ class CarVoiceAndAmapPageBinder(
             .setTitle("卸载高德地图车机版")
             .setMessage(
                 "当前已安装：v$ver\n\n" +
-                "将优先通过 Root 卸载（若存在原厂 /system/app/Auto_V*.apk 会一并冻结），" +
+                "将优先通过 Root 执行 pm uninstall 卸载 /data/app 中的更新包（不会禁用或冻结 /system/app 原厂高德，否则会导致无 GPS 信号），" +
                 "无 Root 时将引导调起系统卸载界面。\n\n" +
-                "注意：卸载会清除旧版高德数据，之后即可无障碍安装任意低版本或不同签名版本。\n确定卸载吗？"
+                "注意：卸载会清除旧版高德数据，之后即可重新安装任意版本。\n确定卸载吗？"
             )
             .setPositiveButton("确认卸载") { _, _ ->
                 setAmapButtonsEnabled(false)

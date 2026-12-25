@@ -1619,6 +1619,19 @@
                                 android:textColor="@color/text_primary"
                                 android:textSize="12sp"
                                 android:visibility="gone" />
+
+                            <Button
+                                android:id="@+id/btn_disable_speech_adapt"
+                                android:layout_width="wrap_content"
+                                android:layout_height="32dp"
+                                android:layout_marginLeft="6dp"
+                                android:background="@drawable/button_secondary"
+                                android:paddingLeft="10dp"
+                                android:paddingRight="10dp"
+                                android:text="禁用按键驱动"
+                                android:textColor="#FF8A80"
+                                android:textSize="12sp"
+                                android:visibility="gone" />
                         </LinearLayout>
 
                         <LinearLayout
@@ -1821,7 +1834,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:fontFamily="sans-serif-medium"
-                            android:text="高德地图车机版 (6.5.0 ~ 8.1.0 官方直链)"
+                            android:text="高德地图车机版 (6.5.0 ~ 7.5.0 官方直链)"
                             android:textColor="@color/brand_primary"
                             android:textSize="18sp" />
 
@@ -1838,7 +1851,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="内置 6.5 / 6.6(推荐) / 7.1(均衡) / 7.5b / 8.1(最高实测兼容) 官方 CDN 直链，均已校验 minSdk 14-15 与 armeabi-v7a"
+                            android:text="内置 6.5 / 6.6 / 7.1.0(已实测) / 7.1.1(★首推) / 7.5.0正式版(尝鲜) 官方直链"
                             android:textColor="@color/text_muted"
                             android:textSize="13sp" />
 
@@ -1871,7 +1884,7 @@
                                 android:layout_height="46dp"
                                 android:layout_weight="1.2"
                                 android:background="@drawable/button_primary"
-                                android:text="选择版本下载 (6.5~8.1)"
+                                android:text="选择版本下载 (6.5~7.5)"
                                 android:textColor="@color/white"
                                 android:textSize="14sp" />
 
@@ -2150,7 +2163,7 @@
                     android:paddingTop="6dp"
                     android:paddingRight="12dp"
                     android:paddingBottom="6dp"
-                    android:text="已停用: 0 / 22"
+                    android:text="已停用: 0 / 20"
                     android:textColor="@color/brand_primary"
                     android:textSize="14sp" />
             </LinearLayout>

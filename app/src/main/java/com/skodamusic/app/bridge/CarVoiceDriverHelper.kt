@@ -141,6 +141,44 @@ object CarVoiceDriverHelper {
         }
     }
 
+    fun disableDriver(): Pair<Boolean, String> {
+        val logs = mutableListOf<String>()
+        var success = false
+
+        // 1. Disable package via pm
+        val disableRes = RootShellHelper.runCommand("pm disable $PKG_SPEECH_ADAPT; am force-stop $PKG_SPEECH_ADAPT")
+        if (disableRes.isSuccess || disableRes.stdout.contains("new state") || disableRes.stdout.contains("disabled")) {
+            logs.add("已停用 $PKG_SPEECH_ADAPT")
+            success = true
+        }
+
+        // 2. Rename APK file to .disabled if present
+        val candidateFiles = listOf(
+            File("/system/app/SpeechAdapt.apk"),
+            File("/system/app/speechadapt.apk")
+        )
+        val activeFile = candidateFiles.firstOrNull { it.exists() }
+        if (activeFile != null) {
+            val targetPath = "${activeFile.absolutePath}.disabled"
+            val cmds = listOf(
+                "mount -o remount,rw /system",
+                "mv \"${activeFile.absolutePath}\" \"$targetPath\"",
+                "mount -o remount,ro /system"
+            )
+            RootShellHelper.runCommands(cmds)
+            if (File(targetPath).exists() || !activeFile.exists()) {
+                logs.add("已冻结 ${activeFile.name} -> .disabled")
+                success = true
+            }
+        }
+
+        return if (success) {
+            true to "已禁用/冻结按键驱动: ${logs.joinToString("; ")}。如需恢复可随时点击“一键解冻按键驱动”。"
+        } else {
+            false to "执行禁用命令未见成效，请确认已授予应用 Root 权限。(${disableRes.stderr.ifBlank { disableRes.stdout }})"
+        }
+    }
+
     private fun getDisabledPackages(): Set<String> {
         return try {
             val proc = Runtime.getRuntime().exec(arrayOf("pm", "list", "packages", "-d"))

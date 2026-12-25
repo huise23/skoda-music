@@ -595,6 +595,7 @@ class MainActivity : AppCompatActivity(), PlaybackControlBus.Controller {
             tvChannelStatus = findViewById(R.id.car_voice_channel_status),
             tvSpeechAdaptStatus = findViewById(R.id.tv_speech_adapt_status),
             btnRestoreSpeechAdapt = findViewById(R.id.btn_restore_speech_adapt),
+            btnDisableSpeechAdapt = findViewById(R.id.btn_disable_speech_adapt),
             switchBeep = findViewById(R.id.switch_voice_beep),
             switchToast = findViewById(R.id.switch_voice_toast),
             btnFallbackPlayPause = findViewById(R.id.btn_voice_fallback_play_pause),

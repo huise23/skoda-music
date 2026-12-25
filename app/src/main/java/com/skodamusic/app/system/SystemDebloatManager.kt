@@ -171,15 +171,8 @@ object SystemDebloatManager {
         ),
 
         // === 建议停用应用 (RECOMMENDED) ===
-        AppInfo(
-            id = "amap_auto",
-            displayName = "出厂高德车机2.7",
-            apkFileName = "Auto_V2.7.8.24225_C04010328001_MQB.apk",
-            packageName = "com.autonavi.amapauto",
-            sizeMb = 64.7f,
-            description = "2018年远古版地图，体积高达65MB",
-            category = Category.RECOMMENDED
-        ),
+        // 注意：严禁禁用或冻结系统高德 (com.autonavi.amapauto / Auto_V2.7.8.24225_C04010328001_MQB.apk)，
+        // 实机验证会导致系统无 GPS 信号！
         AppInfo(
             id = "easy_connect",
             displayName = "亿连手机互联",
@@ -328,11 +321,20 @@ object SystemDebloatManager {
         return setAppEnabled(app.packageName, app.apkFileName, enable)
     }
 
+    private val PROTECTED_PACKAGES = setOf(
+        "com.autonavi.amapauto" // 禁用/冻结会导致车机无 GPS 信号
+    )
+
     fun setAppEnabled(packageName: String, apkFileName: String, enable: Boolean): Pair<Boolean, String> {
         var anySuccess = false
         val logs = mutableListOf<String>()
 
         if (!enable) {
+            if (PROTECTED_PACKAGES.contains(packageName) ||
+                apkFileName.startsWith("Auto_V", ignoreCase = true)
+            ) {
+                return Pair(false, "已拦截：禁止禁用/冻结系统高德 ($packageName)，会导致车机无 GPS 信号")
+            }
             // --- 停用流程 ---
             // 1. 尝试 pm disable 和 pm disable-user
             runCatching {

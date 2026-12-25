@@ -26,10 +26,10 @@ object Amap65Manager {
     private const val TAG = "AmapAutoManager"
 
     const val PACKAGE_NAME = "com.autonavi.amapauto"
-    const val TARGET_VERSION_NAME = "6.6.0.602552"
-    const val OFFICIAL_DOWNLOAD_URL = "https://mapdownload.autonavi.com/apps/auto/manual/V660/Auto_V6.6.0.602552_release_signed.apk"
-    const val EXPECTED_SIZE_BYTES = 85429137L
-    const val TARGET_APK_FILENAME = "Auto_V6.6.0.602552_release_signed.apk"
+    const val TARGET_VERSION_NAME = "7.1.1.600337"
+    const val OFFICIAL_DOWNLOAD_URL = "https://mapdownload.autonavi.com/apps/auto/manual/V710/Auto_V7.1.1.600337_release_signed.apk"
+    const val EXPECTED_SIZE_BYTES = 92361163L
+    const val TARGET_APK_FILENAME = "Auto_V7.1.1.600337_release_signed.apk"
 
     data class AmapRelease(
         val id: String,
@@ -58,55 +58,55 @@ object Amap65Manager {
             minSdk = 14,
             isBeta = false,
             isRecommended = false,
-            description = "最低门槛(Android 4.0+)，体积轻巧，适合追求极致流畅"
+            description = "最低门槛(Android 4.0+)，极简保底"
         ),
         AmapRelease(
             id = "v660",
-            displayTitle = "6.6.0 正式版 ★推荐 (1GB 稳健首选)",
+            displayTitle = "6.6.0 正式版 (经典稳定)",
             versionName = "6.6.0.602552",
             url = "https://mapdownload.autonavi.com/apps/auto/manual/V660/Auto_V6.6.0.602552_release_signed.apk",
             sizeBytes = 85429137L,
             fileName = "Auto_V6.6.0.602552_release_signed.apk",
             minSdk = 14,
             isBeta = false,
-            isRecommended = true,
-            description = "红绿灯倒计时与车道引导稳定，Android 4.0+ / armeabi-v7a"
+            isRecommended = false,
+            description = "1GB 内存省心版，红绿灯倒计时与车道引导稳定"
         ),
         AmapRelease(
             id = "v710",
-            displayTitle = "7.1.0 正式版 ★均衡推荐",
+            displayTitle = "7.1.0 正式版 (已实测可用)",
             versionName = "7.1.0.600067",
             url = "https://mapdownload.autonavi.com/apps/auto/manual/V710/Auto_V7.1.0.600067_release_signed.apk",
             sizeBytes = 91614402L,
             fileName = "Auto_V7.1.0.600067_release_signed.apk",
             minSdk = 14,
             isBeta = false,
-            isRecommended = true,
-            description = "仍保持 minSdk 14，红绿灯与引导更完整，仅多约 6MB"
-        ),
-        AmapRelease(
-            id = "v750_beta",
-            displayTitle = "7.5.0 测试版 (进阶功能)",
-            versionName = "7.5.0.600004",
-            url = "https://mapdownload.autonavi.com/apps/auto/manual/V750/Auto_7.5.0.600004_beta.apk",
-            sizeBytes = 111778201L,
-            fileName = "Auto_7.5.0.600004_beta.apk",
-            minSdk = 15,
-            isBeta = true,
             isRecommended = false,
-            description = "Android 4.0.3+ / armeabi-v7a，内存占用较 7.1 明显增大"
+            description = "本机已实测可用，绿波路段与新UI配色"
         ),
         AmapRelease(
-            id = "v810",
-            displayTitle = "8.1.0 正式版 (实测最高兼容)",
-            versionName = "8.1.0.600185",
-            url = "https://mapdownload.autonavi.com/apps/auto/manual/V810/Auto_8.1.0.600185_release_signed.apk",
-            sizeBytes = 121844531L,
-            fileName = "Auto_8.1.0.600185_release_signed.apk",
+            id = "v711",
+            displayTitle = "7.1.1 正式版 ★首推 (最高 minSdk 14 稳定版)",
+            versionName = "7.1.1.600337",
+            url = "https://mapdownload.autonavi.com/apps/auto/manual/V710/Auto_V7.1.1.600337_release_signed.apk",
+            sizeBytes = 92361163L,
+            fileName = "Auto_V7.1.1.600337_release_signed.apk",
+            minSdk = 14,
+            isBeta = false,
+            isRecommended = true,
+            description = "比 7.1.0 更成熟稳定，仅多约 0.7MB，推荐首选"
+        ),
+        AmapRelease(
+            id = "v750",
+            displayTitle = "7.5.0 正式版 (尝鲜试装)",
+            versionName = "7.5.0.600064",
+            url = "https://mapdownload.autonavi.com/apps/auto/manual/V750/Auto_V7.5.0.600064_release_signed.apk",
+            sizeBytes = 108386451L,
+            fileName = "Auto_V7.5.0.600064_release_signed.apk",
             minSdk = 15,
             isBeta = false,
             isRecommended = false,
-            description = "Android 4.0.3+ / armeabi-v7a，1GB RAM 老车机可能偏卡"
+            description = "替代无法启动的 beta；minSdk 15 体积增大，需实测是否可启动"
         )
     )
 
@@ -210,17 +210,19 @@ object Amap65Manager {
     }
 
     fun uninstallAndReinstallViaRoot(apkFile: File): RootShellHelper.ApkInstallResult {
+        // Never freeze/disable factory /system/app Amap APK — doing so breaks GPS signal on the head unit.
         return RootShellHelper.uninstallAndInstallApkViaRoot(
             apkFile = apkFile,
             packageName = PACKAGE_NAME,
-            systemApkPrefix = "Auto_V"
+            systemApkPrefix = null
         )
     }
 
     fun uninstallViaRoot(): Pair<Boolean, String> {
+        // Only uninstall /data/app update package; keep /system/app factory Amap intact for GPS.
         return RootShellHelper.uninstallPackageViaRoot(
             packageName = PACKAGE_NAME,
-            systemApkPrefix = "Auto_V"
+            systemApkPrefix = null
         )
     }
 
@@ -240,7 +242,7 @@ object Amap65Manager {
      */
     fun downloadAndInstall(
         context: Context,
-        release: AmapRelease = AVAILABLE_RELEASES[1],
+        release: AmapRelease = AVAILABLE_RELEASES[3],
         onProgress: (percent: Int, bytesRead: Long, totalBytes: Long) -> Unit,
         onComplete: (result: RootShellHelper.ApkInstallResult, apkFile: File?) -> Unit
     ) {

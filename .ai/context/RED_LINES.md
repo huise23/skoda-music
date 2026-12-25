@@ -50,3 +50,9 @@ Existing files above red line must be treated as refactoring targets, not conven
 - Do not add high-frequency UI polling on the target low-end head unit.
 - Do not use PostHog as a raw log sink for high-frequency progress ticks, audio frame/DSP per-buffer state, UI redraws, or full HTTP payloads.
 - Do not hide playback, cache, network, auth, or native fail-open errors just to keep UI green.
+
+## Head-Unit System Red Lines
+
+- **禁止禁用或冻结系统高德**（`com.autonavi.amapauto` / `/system/app/Auto_V2.7.8.24225_C04010328001_MQB.apk`）：实机验证会导致车机**无 GPS 信号**。
+- 系统瘦身列表（`SystemDebloatManager`）不得包含或停用系统高德；卸载高德更新包时仅允许 `pm uninstall` 移除 `/data/app` 更新包，严禁将 `/system/app/Auto_V*.apk` 重命名为 `.disabled`/`.bak` 或执行 `pm disable`。
+- `com.jsbd.vradapter`（`SpeechAdapt.apk`）：实机测试发现是否启用暂不影响当前使用，已在语音设置页预留“一键解冻 / 禁用”双向入口按需切换。
